@@ -1,0 +1,24 @@
+name: testit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  testit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntaksitarkistus
+        run: |
+          for f in src/*.js test/*.mjs; do node --check "$f"; done
+      - name: Savutesti
+        run: node test/smoke.mjs
