@@ -684,8 +684,12 @@ function yritysRivi(y) {
     y.toimiva ? null : y.tila,
     y.tilanteet?.length ? y.tilanteet.join(", ") : null,
   ].filter(Boolean);
-  return "- " + parts.join(" | ");
+  // Rivin pituus rajataan (täydet tiedot ovat rakenteisessa tuloksessa), jotta 100 yrityksen sivu mahtuu aina
+  // tekstirajaan eikä sivun loppu putoa pois: seuraava-sivu alkaa aina sivun täyden koon jälkeen.
+  const rivi = parts.join(" | ");
+  return "- " + (rivi.length > YRITYSRIVI_MAX ? rivi.slice(0, YRITYSRIVI_MAX - 1) + "…" : rivi);
 }
+const YRITYSRIVI_MAX = 300;
 
 async function haeYrityksiaData(args) {
   const budget = newBudget();
@@ -1271,6 +1275,7 @@ async function indeksitarkistusData(args) {
   const sum = Number(String(args.summa ?? "").replace(/\s/g, "").replace(",", "."));
   if (args.summa !== undefined && args.summa !== null && args.summa !== "") {
     if (!Number.isFinite(sum)) throw new UserError("Anna summa numerona, esim. 850 tai 850,50.");
+    if (!Number.isFinite(sum * ratio)) throw new UserError("Summa on liian suuri laskettavaksi. Anna pienempi summa.");
     data.summa = { alkuperainen: sum, tarkistettu: sum * ratio, muutos: sum * ratio - sum };
   }
   data.lahde = KHI_LAHDE;
