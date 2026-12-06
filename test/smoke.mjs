@@ -288,7 +288,11 @@ for (const [name, args, pred, maxFetch] of cases) {
   };
   const lista = (await rpc("tools/list", {})).result.tools;
   const rakenteiset = lista.filter((t) => t.outputSchema).map((t) => t.name).sort();
-  check(JSON.stringify(rakenteiset) === '["etsi_toimiala","hae_yrityksia","tilasto"]', `rakenteinen: outputSchema kolmella työkalulla (${rakenteiset.join(", ")})`);
+  check(
+    JSON.stringify(rakenteiset) ===
+      '["alueen_vaesto","aluetarkistus","etsi_toimiala","hae_julkisia_palveluja","hae_tilastoja","hae_yrityksia","hintaindeksi","indeksitarkistus","korot","koululomat","tilasto","tulevat_paivat","yrityksen_tiedot"]',
+    `rakenteinen: outputSchema 13 työkalulla (${rakenteiset.join(", ")})`,
+  );
   check(!varoitukset.length, `rakenteinen: ei testitilan varoituksia${varoitukset.length ? ` (${varoitukset.join("; ")})` : ""}`);
   const e = await kutsu("etsi_toimiala", { hakusana: "962" });
   check(!e.isError && e.structuredContent.osumat.some((o) => o.koodi === "96220" && o.taso === 5) && e.content[0].text.includes("96220 Kauneudenhoitopalvelut"), "rakenteinen: etsi_toimiala osumat ja teksti");
@@ -315,6 +319,87 @@ for (const [name, args, pred, maxFetch] of cases) {
   check(!p.isError && ps.katkaistu === true && ps.naytetty === ps.rivit.length && ps.naytetty < ps.rivit_yhteensa && p.content[0].text.includes("Tuloste katkaistu") && p.content[0].text.includes(`\n${viimRivi}`) && JSON.stringify(ps).length < 100000, `rakenteinen: tilasto rajattu tekstin rajaan (${ps?.naytetty}/${ps?.rivit_yhteensa})`);
   const t = await kutsu("tilasto", { taulukko: "huono" });
   check(t.isError && t.content[0].text.includes("alue/taulukko"), "rakenteinen: liittimen syötevirheen teksti ennallaan");
+  // 1.16.0: alueen_vaesto, aluetarkistus ja hae_tilastoja.
+  const av = await kutsu("alueen_vaesto", { postinumerot: ["48100", "48600"] });
+  const avs = av.structuredContent;
+  check(
+    !av.isError && avs.postinumeroalueet.length === 2 && avs.postinumeroalueet.every((r) => r.asukkaat > 0) && avs.yhteensa.asukkaat === avs.postinumeroalueet[0].asukkaat + avs.postinumeroalueet[1].asukkaat && av.content[0].text.startsWith(`Väestö ${avs.vuosi}, `),
+    "rakenteinen: alueen_vaesto alueet, summa ja vuosi",
+  );
+  const av1 = await kutsu("alueen_vaesto", { postinumerot: ["48100"] });
+  check(!av1.isError && av1.structuredContent.yhteensa === null, "rakenteinen: alueen_vaesto yksi alue, yhteensa null");
+  const at = await kutsu("aluetarkistus", { toimiala: "96220", postinumerot: ["48100", "48600"], kohderyhma: "naiset" });
+  const ats = at.structuredContent;
+  const atRivit = at.content[0].text.split("\n").filter((l) => l.startsWith("- ")).length;
+  check(
+    !at.isError && ats.kohderyhma.tunnus === "naiset" && ats.postinumeroalueet.length === 2 && ats.yhteensa.yrityksia === ats.postinumeroalueet.reduce((s, r) => s + r.yrityksia, 0) && ats.yritykset.length === atRivit && ats.katkaistu === false && ats.rivit_yhteensa === atRivit && ats.lahteet.length === 2,
+    `rakenteinen: aluetarkistus alueet, yritykset (${atRivit}) ja lähteet`,
+  );
+  const at2 = await kutsu("aluetarkistus", { toimiala: "96220", postinumerot: ["48100"], nayta_yritykset: false });
+  check(!at2.isError && at2.structuredContent.yritykset.length === 0 && at2.structuredContent.nayta_yritykset === false && !at2.content[0].text.includes("\nYritykset:\n"), "rakenteinen: aluetarkistus ilman yrityslistaa");
+  // 1.18.0: aluetarkistuksen yrityslista sivutetaan (100/sivu); taulukko ja summat ovat kaikista yrityksistä.
+  check(at.structuredContent.sivu === 1 && at.structuredContent.sivuja === 1 && at.structuredContent.seuraava === null && at.structuredContent.yritykset_yhteensa === atRivit && !at.content[0].text.includes("Lisää yrityksiä"), "rakenteinen: aluetarkistus pieni tulos yhdellä sivulla (teksti ilman sivutusrivejä)");
+  const iso = { toimiala: "62100", postinumerot: ["00100", "00180", "00520"] };
+  const a1 = await kutsu("aluetarkistus", iso);
+  const a1s = a1.structuredContent;
+  const a1Rivit = a1.content[0].text.split("\n").filter((l) => l.startsWith("- ")).length;
+  check(
+    !a1.isError && a1s.sivu === 1 && a1s.yritykset.length === 100 && a1s.naytetty === 100 && a1s.katkaistu === false && a1s.sivuja === Math.ceil(a1s.yritykset_yhteensa / 100) && a1s.sivuja > 1 && a1s.seuraava === 2 && a1s.yritykset_yhteensa === a1s.yhteensa.yrityksia && a1Rivit === 100 && a1.content[0].text.includes(`Yritykset: sivu 1/${a1s.sivuja}, yritykset 1–100 / ${a1s.yritykset_yhteensa}:`) && a1.content[0].text.includes("Lisää yrityksiä: sivu 2.") && JSON.stringify(a1s).length < 60000,
+    `rakenteinen: aluetarkistus sivu 1 (100/${a1s?.yritykset_yhteensa} yritystä, ${a1s?.sivuja} sivua, rakenne ${JSON.stringify(a1s ?? {}).length} merkkiä)`,
+  );
+  const a2 = await kutsu("aluetarkistus", { ...iso, sivu: 2 });
+  const a2s = a2.structuredContent;
+  const ids1 = new Set(a1s.yritykset.map((x) => x.y_tunnus));
+  check(
+    !a2.isError && a2s.sivu === 2 && a2s.yritykset.length > 0 && a2s.yritykset.every((x) => !ids1.has(x.y_tunnus)) && JSON.stringify(a2s.postinumeroalueet) === JSON.stringify(a1s.postinumeroalueet) && a2s.yritykset_yhteensa === a1s.yritykset_yhteensa && a2.content[0].text.includes(`Yritykset: sivu 2/${a2s.sivuja}, yritykset 101–`),
+    "rakenteinen: aluetarkistus sivu 2 (eri yritykset, sama taulukko ja summa)",
+  );
+  const aYli = await kutsu("aluetarkistus", { ...iso, sivu: 99 });
+  const aYlis = aYli.structuredContent;
+  check(!aYli.isError && aYlis.sivu === 99 && aYlis.yritykset.length === 0 && aYlis.seuraava === null && aYlis.sivuja === a1s.sivuja && aYlis.naytetty === 0 && aYli.content[0].text.includes("Yrityslistassa ei ole sivua 99") && aYli.content[0].text.includes("Asukasta / yritys"), "rakenteinen: aluetarkistus sivu yli viimeisen (tyhjä lista, taulukko mukana)");
+  const aVirhe = await kutsu("aluetarkistus", { ...iso, sivu: "2" });
+  check(aVirhe.isError && aVirhe.content[0].text.startsWith("Syöte ei kelpaa") && !aVirhe.structuredContent, "rakenteinen: aluetarkistus sivu väärää tyyppiä on syötevirhe");
+  const ht = await kutsu("hae_tilastoja", { hakusana: "väestö" });
+  const hts = ht.structuredContent;
+  check(
+    !ht.isError && hts.taulukot.length === 20 && hts.seuraava === 2 && hts.sivuja > 1 && hts.taulukot.every((x) => ht.content[0].text.includes(`${x.tunnus} ${x.otsikko}`)),
+    "rakenteinen: hae_tilastoja taulukot ja sivutus",
+  );
+  const ht0 = await kutsu("hae_tilastoja", { hakusana: "qwxzyv" });
+  check(!ht0.isError && ht0.structuredContent.yhteensa === 0 && ht0.structuredContent.taulukot.length === 0 && ht0.content[0].text.includes("ei löytynyt"), "rakenteinen: hae_tilastoja ei osumia");
+  // 1.17.0: yrityksen_tiedot, hintaindeksi, indeksitarkistus, korot, hae_julkisia_palveluja, tulevat_paivat ja koululomat.
+  const yt = await kutsu("yrityksen_tiedot", { y_tunnus: "0112038-9" });
+  const yts = yt.structuredContent;
+  check(!yt.isError && yts.loytyi === true && yts.nimi === "Nokia Oyj" && yts.toimiva === true && yts.rekisterit.length > 0 && yts.lahde.linkki.includes("0112038-9"), "rakenteinen: yrityksen_tiedot");
+  const yt0 = await kutsu("yrityksen_tiedot", { y_tunnus: "1234567-1" });
+  check(!yt0.isError && yt0.structuredContent.loytyi === false && yt0.content[0].text.includes("ei löytynyt"), "rakenteinen: yrityksen_tiedot ei löytynyt");
+  const hi = await kutsu("hintaindeksi", { alkaen: "2024-01", paattyen: "2024-12" });
+  const his = hi.structuredContent;
+  check(!hi.isError && his.kuukaudet.length === 12 && his.alkaen === "2024-01" && his.paattyen === "2024-12" && his.vuosimuutos_peruste === "virallinen" && his.indeksi.tunnus === "khi", "rakenteinen: hintaindeksi");
+  const it = await kutsu("indeksitarkistus", { lahtokohta: "2024-03", tarkistus: "2025-03", summa: 850 });
+  const its = it.structuredContent;
+  check(!it.isError && its.lahtokohta.ajankohta === "2024-03" && its.tarkistus.viimeisin_julkaistu === false && Math.abs(its.summa.tarkistettu - 850 * its.kerroin) < 1e-9, "rakenteinen: indeksitarkistus");
+  const ko = await kutsu("korot", { paiva: "2026-10-31", historia: true });
+  const kos = ko.structuredContent;
+  check(!ko.isError && kos.viitekorko.korko === 2.5 && kos.viitekorko.viivastyskorko === 9.5 && kos.ohjauskorot.length === 3 && kos.historia.length > 10, "rakenteinen: korot");
+  const ko0 = await kutsu("korot", { paiva: "2005-03-01" });
+  check(!ko0.isError && ko0.structuredContent.viitekorko_ennen_2009 === true && ko0.structuredContent.viitekorko === null && ko0.structuredContent.historia === null, "rakenteinen: korot ennen 2009");
+  const jp = await kutsu("hae_julkisia_palveluja", { alue: "Kymenlaakson hyvinvointialue", hakusana: "kotihoito" });
+  const jps = jp.structuredContent;
+  check(!jp.isError && jps.palvelut.length > 0 && jps.palvelut.length === jps.naytetty && jps.katkaistu === false && jps.palvelut.every((p) => jp.content[0].text.includes(`(${p.tunniste})`)), "rakenteinen: hae_julkisia_palveluja");
+  const tp = await kutsu("tulevat_paivat", { alkaen: "1.12.2026", paivia: 40, kunta: "Kotka", ennakko_paivia: 14 });
+  const tps = tp.structuredContent;
+  check(!tp.isError && tps.paivat.length > 0 && tps.kunta === "Kotka" && tps.ennakko_paivia === 14 && tps.paivat.every((p) => p.kampanja_alkaa) && tps.katkaistu === false, "rakenteinen: tulevat_paivat");
+  const tpm = await kutsu("tulevat_paivat", { alkaen: "2027-03-01", paivia: 60, luokat: "aika" });
+  check(!tpm.isError && tpm.structuredContent.luokat[0] === "aika", "rakenteinen: tulevat_paivat luokat merkkijonona (oma syötteen käsittely)");
+  const tpl = await kutsu("tulevat_paivat", { alkaen: "2026-11-25", paivia: 400 });
+  const tpls = tpl.structuredContent;
+  check(!tpl.isError && tpls.naytetty === tpls.paivat.length && tpls.rivit_yhteensa >= tpls.naytetty && tpl.content[0].text.includes(`Päiviä: ${tpls.rivit_yhteensa}`), `rakenteinen: tulevat_paivat 400 päivää (${tpls?.naytetty}/${tpls?.rivit_yhteensa})`);
+  const kl = await kutsu("koululomat", { kunta: "kotka", lukuvuosi: "2026-2027" });
+  const kls = kl.structuredContent;
+  check(!kl.isError && kls.tila === "loytyi" && kls.kunta === "Kotka" && kls.loma_ajat.syysloma.alkaa === "2026-10-19", "rakenteinen: koululomat");
+  const kl0 = await kutsu("koululomat", { kunta: "Helsinki" });
+  check(!kl0.isError && kl0.structuredContent.tila === "kunta_ei_taulukossa" && kl0.structuredContent.loma_ajat === null, "rakenteinen: koululomat kunta ei taulukossa");
 }
 
 // Salainen polku: kun MCP_PATH_SECRET on asetettu, vain /mcp/<salaisuus> vastaa (sama kuin ennen runkoa).
