@@ -88,7 +88,7 @@ Osa työkaluista antaa tekstin rinnalla rakenteisen tuloksen (`structuredContent
 | `tulevat_paivat` | `alkaen`, `loppuu`, `luokat`, `ala`, `kunta`, `ennakko_paivia`, `huomautukset`, `paivat` (`pvm`, `nimi`, `luokat`, `saanto`, `asema`, `tarjouksiin`, `kampanja_alkaa`, `huom`, `lahde`), `tarkistettu` |
 | `koululomat` | `kunta`, `tila`, `lukuvuosi`, `koulu_paattyy_saannon_mukaan`, `saannot`, `loma_ajat`, `tarkistettu` |
 
-- Jokaisessa tuloksessa on `lahde` (`nimi`, `linkki`).
+- Jokaisessa tuloksessa on `lahde` (`nimi`; `linkki` on valinnainen, esimerkiksi `tulevat_paivat` ja `etsi_toimiala` antavat vain nimen). `tulevat_paivat`: päiväkohtaiset lähteet ovat `paivat[].lahde`.
 - Luvut ovat pyöristämättömiä; teksti pyöristää ne kuten ennen. Kuukaudet ja ajankohdat muodossa `vvvv-kk` (vuosikeskiarvo `vvvv`), päivät `vvvv-kk-pp`.
 - Rakenteinen tulos rajataan samaan 50 000 merkin rajaan kuin teksti: mukana ovat vain tekstissä kokonaan näkyvät rivit, ja `katkaistu`, `naytetty` ja `rivit_yhteensa` kertovat rajauksen (`hae_yrityksia`, `tilasto`, `aluetarkistus`, `tulevat_paivat`; `hae_julkisia_palveluja` 200 palvelun rajaan).
 - `aluetarkistus` sivuttaa yrityslistan: enintään 100 yritystä sivulla ja valinnainen `sivu` (oletus 1). `sivu`, `sivuja`, `seuraava` ja `yritykset_yhteensa` kertovat sivutuksen; `naytetty`, `katkaistu` ja `rivit_yhteensa` koskevat haettua sivua. Postinumeroalueiden taulukko ja `yhteensa`-summat ovat aina kaikista yrityksistä.

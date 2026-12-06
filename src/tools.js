@@ -287,7 +287,7 @@ const MAARITTELYT = [
         perusvuosi: { type: "string", description: "Kuluttajahintaindeksin perusvuosi, esim. 2015 (oletus) tai 2010." },
         lahtokohta: { type: "string", description: "Perusindeksin ajankohta: kuukausi (VVVV-KK, esim. \"2024-03\") tai vuosi (VVVV, vuosikeskiarvo)." },
         tarkistus: { type: "string", description: "Tarkistusajankohta samassa muodossa. Oletus: viimeisin julkaistu." },
-        summa: { type: "number", description: "Tarkistettava summa, esim. nykyinen vuokra. Valinnainen." },
+        summa: { type: "number", description: "Tarkistettava summa, esim. nykyinen vuokra. Desimaalipilkullinen teksti (\"850,50\") kelpaa myös. Valinnainen." },
       },
       required: ["lahtokohta"],
     },
@@ -750,12 +750,17 @@ const KAIKKI = "_kaikki_rivit"; // ei structuredContentiin (poisRakenteesta)
 
 /** Teksti osista: jokainen rivi alkaa rivinvaihdolla alun jälkeen. */
 function osatTekstiksi({ alku, rivit, loppu }) {
-  return clip(alku + rivit.map((r) => "\n" + r).join("") + loppu);
+  const n = mahtuvatRivit(alku, rivit, loppu);
+  if (n >= rivit.length) return clip(alku + rivit.map((r) => "\n" + r).join("") + loppu);
+  // Rivit eivät mahdu: jätetään rivejä pois ennen kuin loppu (esim. seuraavan sivun ohje) katkeaa.
+  return clip(alku + rivit.slice(0, n).map((r) => "\n" + r).join("") + "\n… (Tuloste katkaistu pituuden vuoksi. Rajaa hakua.)" + loppu);
 }
 
 /** Montako riviä näkyy tekstissä kokonaan (clip katkaisee MAX_OUTPUT merkin kohdalta). */
-function mahtuvatRivit(alku, rivit) {
-  let pituus = alku.length;
+function mahtuvatRivit(alku, rivit, loppu = "") {
+  // Loppu (seuraavan sivun ohje, huomautukset, lähde) varataan: sitä ei katkaista, jos rivit mahtuvat.
+  const varattu = alku.length + loppu.length;
+  let pituus = varattu;
   let n = 0;
   for (const r of rivit) {
     pituus += 1 + r.length;
@@ -768,8 +773,8 @@ function mahtuvatRivit(alku, rivit) {
 /** Rajaa data[kentta] tekstin rajaan ja lisää kentät katkaistu, naytetty ja rivit_yhteensa. */
 function rajaaRivit(data, kentta, osat) {
   const kaikki = data[kentta];
-  const { alku, rivit } = osat(data, kaikki);
-  const n = kaikki.length ? Math.min(kaikki.length, mahtuvatRivit(alku, rivit)) : 0;
+  const { alku, rivit, loppu } = osat(data, kaikki);
+  const n = kaikki.length ? Math.min(kaikki.length, mahtuvatRivit(alku, rivit, typeof loppu === "string" ? loppu : "")) : 0;
   data.katkaistu = n < kaikki.length;
   data.naytetty = n;
   data.rivit_yhteensa = kaikki.length;
@@ -936,13 +941,24 @@ async function aluetarkistusData(args) {
   let totalCompanies = 0;
   let totalPop = 0;
   let popMissing = false;
+  let popCompanies = 0; // yritykset postinumeroissa, joille väestö tiedetään (yhteissuhteen jakaja)
+  const paaviRivit = new Set(pop.rows.map((r) => r.code));
   for (const r of pop.rows) {
     const n = perCode.get(r.code)?.size ?? 0;
     const p = r[target.key] ?? null;
     totalCompanies += n;
     if (p === null) popMissing = true;
-    else totalPop += p;
+    else {
+      totalPop += p;
+      popCompanies += n;
+    }
     alueet.push({ postinumero: r.code, nimi: r.name, yrityksia: n, vaesto: p, asukasta_per_yritys: n && p !== null ? pyorista1(p / n) : null });
+  }
+  // Postinumerot, joilla on yrityksiä mutta ei Paavo-riviä: yritykset mukaan summiin ja taulukkoon (väestö tuntematon).
+  for (const [code, ids] of perCode) {
+    if (paaviRivit.has(code) || !ids.size) continue;
+    totalCompanies += ids.size;
+    alueet.push({ postinumero: code, nimi: "(ei Paavo-tietoa)", yrityksia: ids.size, vaesto: null, asukasta_per_yritys: null });
   }
   const nayta = args.nayta_yritykset !== false;
   // Postinumerot ovat numeromerkkijonoja: tavallinen vertailu (ei ICU-lajittelua).
@@ -963,7 +979,7 @@ async function aluetarkistusData(args) {
       yrityksia: totalCompanies,
       vaesto: totalPop,
       vaesto_osin_salattu: popMissing,
-      asukasta_per_yritys: totalCompanies ? pyorista1(totalPop / totalCompanies) : null,
+      asukasta_per_yritys: popCompanies ? pyorista1(totalPop / popCompanies) : null,
     },
     tuntemattomat: pop.unknown,
     osin_laskematta: truncated,
@@ -996,7 +1012,7 @@ function aluetarkistusOsat(d, kaikki) {
   }
   const y = d.yhteensa;
   lines.push(
-    `Yhteensä | | ${y.yrityksia} | ${fmt(y.vaesto)}${y.vaesto_osin_salattu ? " (osa salattu)" : ""} | ${y.yrityksia ? fmt(y.vaesto / y.yrityksia) : "ei yrityksiä"}`,
+    `Yhteensä | | ${y.yrityksia} | ${fmt(y.vaesto)}${y.vaesto_osin_salattu ? " (osa salattu)" : ""} | ${y.yrityksia ? fmt(y.asukasta_per_yritys) : "ei yrityksiä"}`,
   );
   if (d.tuntemattomat.length) lines.push(`Postinumerot, joille ei ole Paavo-tietoa: ${d.tuntemattomat.join(", ")}`);
   if (d.osin_laskematta) lines.push("Huom: jollakin postinumerolla oli yli 300 osumaa, joten kaikkia ei laskettu.");
@@ -1193,13 +1209,17 @@ async function hintaindeksiData(args) {
     alkaen: kausiUlos(rows[0]),
     paattyen: kausiUlos(rows.at(-1)),
     viimeisin: kausiUlos(latest),
-    vuosimuutos_peruste: info.kind === "khi" ? "virallinen" : "laskettu",
+    vuosimuutos_peruste: "laskettu",
     kuukaudet: rows.map((p) => {
       const prev = values.get(yearBefore(p));
-      const change = official?.get(p) ?? (prev ? (values.get(p) / prev - 1) * 100 : null);
-      return { kuukausi: kausiUlos(p), pisteluku: values.get(p), vuosimuutos: change };
+      const virallinen = official?.get(p);
+      const change = virallinen ?? (prev ? (values.get(p) / prev - 1) * 100 : null);
+      return { kuukausi: kausiUlos(p), pisteluku: values.get(p), vuosimuutos: change, vuosimuutos_peruste: virallinen !== undefined && virallinen !== null ? "virallinen" : "laskettu" };
     }),
   };
+  // Koko vastauksen peruste: virallinen vain jos jokainen rivi on virallinen; sekalainen, jos osa on laskettu (esim. ennen vuotta 1980).
+  const perusteet = new Set(data.kuukaudet.map((k) => k.vuosimuutos_peruste));
+  data.vuosimuutos_peruste = perusteet.size > 1 ? "sekalainen" : [...perusteet][0];
   if (updated) data.paivitetty = String(updated);
   data.lahde = KHI_LAHDE;
   return data;
@@ -1214,7 +1234,9 @@ function hintaindeksiTeksti(d) {
     "",
     d.vuosimuutos_peruste === "virallinen"
       ? "Vuosimuutos on Tilastokeskuksen virallinen kuluttajahintaindeksin vuosimuutos (taulukko 122p), joka on sama kaikilla perusvuosilla."
-      : "Vuosimuutos on laskettu pisteluvuista (12 kuukauden muutos).",
+      : d.vuosimuutos_peruste === "sekalainen"
+        ? "Vuosimuutos on osin Tilastokeskuksen virallinen (taulukko 122p) ja osin laskettu pisteluvuista (12 kuukauden muutos); rivikohtainen peruste on rakenteisessa tuloksessa. Taulukko 122p alkaa tammikuusta 1980."
+        : "Vuosimuutos on laskettu pisteluvuista (12 kuukauden muutos).",
     `${KHI_SOURCE}. Taulukko päivitetty ${d.paivitetty ? fmtDate(d.paivitetty) : "?"}.`,
   );
   return clip(out.join("\n"));
@@ -3226,16 +3248,16 @@ const RAKENNE = {
         viimeisin: { type: "string", description: "Viimeisin julkaistu kuukausi vvvv-kk." },
         vuosimuutos_peruste: {
           type: "string",
-          enum: ["virallinen", "laskettu"],
-          description: "virallinen: Tilastokeskuksen vuosimuutos (taulukko 122p); laskettu: 12 kuukauden muutos pisteluvuista.",
+          enum: ["virallinen", "laskettu", "sekalainen"],
+          description: "virallinen: kaikki rivit Tilastokeskuksen vuosimuutosta (taulukko 122p); laskettu: kaikki rivit 12 kuukauden muutosta pisteluvuista; sekalainen: osa kumpaakin, katso rivin vuosimuutos_peruste.",
         },
         kuukaudet: {
           type: "array",
           description: "Enintään 240 kuukautta.",
           items: {
             type: "object",
-            properties: { kuukausi: { type: "string" }, pisteluku: { type: "number" }, vuosimuutos: { ...LUKU_TAI_NULL, description: "Prosentteina, pyöristämätön." } },
-            required: ["kuukausi", "pisteluku", "vuosimuutos"],
+            properties: { kuukausi: { type: "string" }, pisteluku: { type: "number" }, vuosimuutos: { ...LUKU_TAI_NULL, description: "Prosentteina, pyöristämätön." }, vuosimuutos_peruste: { type: "string", enum: ["virallinen", "laskettu"], description: "Rivin vuosimuutoksen peruste." } },
+            required: ["kuukausi", "pisteluku", "vuosimuutos", "vuosimuutos_peruste"],
           },
         },
         paivitetty: { type: "string" },
@@ -3247,6 +3269,8 @@ const RAKENNE = {
   indeksitarkistus: {
     hae: indeksitarkistusData,
     teksti: indeksitarkistusTeksti,
+    // Oma syötteen käsittely: summa saa olla desimaalipilkullinen merkkijono kuten ennen (indeksitarkistusData tarkistaa sen).
+    tarkistaSyote: false,
     tulosSkeema: {
       type: "object",
       properties: {
@@ -3509,6 +3533,7 @@ async function tulevatPaivatData(args) {
   }
 
   const rivit = kal.paivatValilla(alku, loppu, { luokat, ala, kunta, ennakko });
+  if (kunta || rivit.some((t) => t.luokat.includes("koululoma"))) huom.push(kal.KOULU_HUOM);
   const lahdeOlio = (l) => ({ nimi: l.nimi, linkki: l.url });
   const data = {
     alkaen: kal.iso(alku),
@@ -3565,7 +3590,6 @@ function tulevatPaivatOsat(d, kaikki) {
   loppu.push("", ...d.huomautukset);
   if (kaikki.some((p) => p.huom?.includes("2 luku 11 §"))) loppu.push("Alennusmarkkinoinnin huomautus koskee kaikkia tavaroiden alennuskampanjoita, myös joulun alennusmyyntejä.");
   loppu.push(kal.YLEINEN_HUOM);
-  if (d.kunta || kaikki.some((p) => p.luokat.includes("koululoma"))) loppu.push(kal.KOULU_HUOM);
   loppu.push("Työkalu antaa päivät ja lähteet, ei markkinointitekstejä. Teemapäivän suomenkielistä nimeä, jonka merkinnän mukaan virallista tai vakiintunutta nimeä ei ole, ei pidä esittää virallisena.");
   loppu.push(KAL_LAHDE_RIVI);
   return rivitOsiksi(alkuRivit, rivit, loppu);
