@@ -3451,6 +3451,7 @@ const RAKENNE = {
           ],
         },
         tarkistettu: { type: "string" },
+        huomautus: { type: "string", description: "Tarkistusohje: koulujen loma-ajat varmistetaan kunnalta tai koululta (vain kun loma-ajat löytyvät)." },
         lahde: LAHDE_SKEEMA,
         lisalahde: LAHDE_SKEEMA,
       },
@@ -3638,6 +3639,7 @@ async function koululomatData(args) {
   data.tila = "loytyi";
   data.loma_ajat = { alkaa: r.alkaa, syysloma: jaksoOlio(r.syysloma), joululoma: jaksoOlio(r.joululoma), talviloma: jaksoOlio(r.talviloma), paattyy: r.paattyy };
   data.tarkistettu = r.tarkistettu;
+  data.huomautus = kal.KOULU_HUOM;
   data.lahde = { nimi: r.lahde.nimi, linkki: r.lahde.url };
   if (r.lisalahde) data.lisalahde = { nimi: r.lisalahde.nimi, linkki: r.lisalahde.url };
   return data;
@@ -3680,7 +3682,7 @@ function koululomatTeksti(data) {
     `Koulu päättyy: ${d(r.paattyy)}`,
     "",
     `Lähde: ${data.lahde.nimi}, ${data.lahde.linkki}${data.lisalahde ? `; ${data.lisalahde.nimi}, ${data.lisalahde.linkki}` : ""} (tarkistettu ${data.tarkistettu})`,
-    kal.KOULU_HUOM,
+    data.huomautus ?? kal.KOULU_HUOM,
     "Tiedot ovat käsin ylläpidettyjä ja ne päivitetään kerran vuodessa.",
     "",
     ...data.saannot,
