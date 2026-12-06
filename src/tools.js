@@ -686,10 +686,14 @@ function yritysRivi(y) {
   ].filter(Boolean);
   // Rivin pituus rajataan (täydet tiedot ovat rakenteisessa tuloksessa), jotta 100 yrityksen sivu mahtuu aina
   // tekstirajaan eikä sivun loppu putoa pois: seuraava-sivu alkaa aina sivun täyden koon jälkeen.
-  const rivi = parts.join(" | ");
-  return "- " + (rivi.length > YRITYSRIVI_MAX ? rivi.slice(0, YRITYSRIVI_MAX - 1) + "…" : rivi);
+  // Rajataan nimi, muoto, toimiala ja osoite; tila ja tilanteet (esim. lakannut) säilyvät aina rivin lopussa.
+  const rajaa = (t, max) => (t.length > max ? t.slice(0, max - 1) + "…" : t);
+  const tila = [y.toimiva ? null : y.tila, y.tilanteet?.length ? y.tilanteet.join(", ") : null].filter(Boolean);
+  const paa = parts.slice(0, parts.length - tila.length).join(" | ");
+  return "- " + [rajaa(paa, YRITYSRIVI_PAA_MAX), ...tila.map((t) => rajaa(t, YRITYSRIVI_TILA_MAX))].join(" | ");
 }
-const YRITYSRIVI_MAX = 300;
+const YRITYSRIVI_PAA_MAX = 220;
+const YRITYSRIVI_TILA_MAX = 60;
 
 async function haeYrityksiaData(args) {
   const budget = newBudget();
