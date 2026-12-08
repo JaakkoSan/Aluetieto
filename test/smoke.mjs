@@ -5,6 +5,7 @@ import pkg from "../package.json" with { type: "json" };
 import { cellText, resolveOccupation } from "../src/tyonv.js";
 import * as kal from "../src/kalenteri.js";
 import { DB as FAKE_DB } from "./fake-d1.mjs";
+import { asennaVerkkovaletta } from "./fake-fetch.mjs";
 
 // MML_API_KEY ympäristömuuttujana testaa geokoodauksen oikeaa rajapintaa vasten.
 const ENV = process.env.MML_API_KEY ? { MML_API_KEY: process.env.MML_API_KEY } : {};
@@ -294,6 +295,11 @@ for (const [name, args, pred, maxFetch] of cases) {
     "aluetarkistus",
     "etsi_toimiala",
     "hae_julkisia_palveluja",
+    "julkinen_palvelu",
+    "kela_etuudet",
+    "kela_vammaistuet",
+    "osoitteen_sijainti",
+    "saavutettavuusalue",
     "hae_tilastoja",
     "hae_yrityksia",
     "hintaindeksi",
@@ -476,6 +482,43 @@ for (const [name, args, pred, maxFetch] of cases) {
   check(!atk2.isError && atk2s.talous.tilinpaatos.tila === "loytyi" && typeof atk2s.talous.tilinpaatos.tilikauden_tulos === "number" && atk2s.talous.verotus.tila === "ei_tietoja" && atk2s.perustiedot.ennakkoperintarekisteri === true && atk2.content[0].text.includes("Digitaalinen tilinpäätös"), "rakenteinen: asiakastarkistus talous ja verotus");
   const atk3 = await kutsu("asiakastarkistus", { y_tunnus: "9999999-9" });
   check(!atk3.isError && atk3.structuredContent.tila === "ei_loytynyt" && atk3.content[0].text.includes("ei löytynyt yritystä"), "rakenteinen: asiakastarkistus ei löytynyt");
+  // Erä 3: julkinen_palvelu, saavutettavuusalue, osoitteen_sijainti, kela_etuudet, kela_vammaistuet.
+  const e3_jp = await kutsu("julkinen_palvelu", { palvelu: "72d2a7e0-1deb-4970-aac3-e8ff915ffb57" });
+  const e3_jps = e3_jp.structuredContent;
+  check(!e3_jp.isError && /^[0-9a-f-]{36}$/.test(e3_jps.tunniste) && typeof e3_jps.nimi === "string" && e3_jps.organisaatiot.length > 0 && Array.isArray(e3_jps.kanavat) && e3_jps.lahde.nimi && e3_jp.content[0].text.includes("Asiointikanavat"), "rakenteinen: julkinen_palvelu");
+  const e3_sa = await kutsu("saavutettavuusalue", { keskipiste: "48100", sade_km: 5, toimiala: "96220" });
+  const e3_sas = e3_sa.structuredContent;
+  check(!e3_sa.isError && e3_sas.sade_km === 5 && e3_sas.asukkaat.yhteensa > 1000 && e3_sas.postinumeroalueet.length > 0 && e3_sas.postinumeroalueet[0].koodi && e3_sas.lahde.nimi && e3_sa.content[0].text.includes("Kauneudenhoitopalvelut"), "rakenteinen: saavutettavuusalue");
+  const e3_sa2 = await kutsu("saavutettavuusalue", { keskipiste: "Keskuskatu 10, Kotka" });
+  check(e3_sa2.isError === true && e3_sa2.content[0].text.includes("Geokoodausta ei ole kytketty"), "rakenteinen: saavutettavuusalue ilman geokoodausavainta on virhe");
+  const palautaVerkko = asennaVerkkovaletta();
+  try {
+    const AVAIN = { MML_API_KEY: "testiavain" };
+    const e3_os1 = await kutsu("osoitteen_sijainti", { osoite: "Testikatu 1 Testikylä" }, AVAIN);
+    const e3_os1s = e3_os1.structuredContent;
+    check(!e3_os1.isError && e3_os1s.tila === "loytyi" && e3_os1s.osumat.length === 3 && e3_os1s.osumat.every((h) => Number.isFinite(h.leveysaste) && Number.isFinite(h.pituusaste) && h.selite) && e3_os1s.lahde.nimi.includes("Maanmittauslaitos") && e3_os1.content[0].text.includes("3 osumaa"), "rakenteinen: osoitteen_sijainti");
+    const e3_os2 = await kutsu("osoitteen_sijainti", { osoite: "ei-ole" }, AVAIN);
+    check(!e3_os2.isError && e3_os2.structuredContent.tila === "ei_loytynyt" && e3_os2.structuredContent.osumat.length === 0 && e3_os2.content[0].text.includes("ei löytynyt"), "rakenteinen: osoitteen_sijainti ei löytynyt");
+    const e3_sa3 = await kutsu("saavutettavuusalue", { keskipiste: "Keskuskatu 10, Kotka", sade_km: 2 }, AVAIN);
+    check(!e3_sa3.isError, "rakenteinen: saavutettavuusalue osoitteella (geokoodaus)") ;
+    const e3_ke1 = await kutsu("kela_etuudet", { alue: "Kotka", kuukausi: "2025-06" });
+    const e3_ke1s = e3_ke1.structuredContent;
+    check(!e3_ke1.isError && e3_ke1s.tyyppi === "yhteenveto" && e3_ke1s.alue.laji === "kunta" && e3_ke1s.jakso.kuukausi === 202506 && e3_ke1s.etuudet.length > 3 && e3_ke1s.etuudet.every((e) => Number.isFinite(e.saajat) && Number.isFinite(e.maksettu_eur)) && e3_ke1s.lahde.nimi.includes("Kela") && e3_ke1.content[0].text.includes("Kelan etuudet: Kotka (kunta), 6/2025"), "rakenteinen: kela_etuudet yhteenveto");
+    const e3_ke2 = await kutsu("kela_etuudet", { alue: "Kotka", etuus: "lapsilisä", alkaen: "2025-01", kuukausi: "2025-06" });
+    const e3_ke2s = e3_ke2.structuredContent;
+    check(!e3_ke2.isError && e3_ke2s.tyyppi === "sarja" && e3_ke2s.etuus === "Lapsilisä" && e3_ke2s.kuukaudet.length === 6 && e3_ke2s.kuukaudet[0].kuukausi === 202501 && e3_ke2s.kuukaudet.at(-1).kuukausi === 202506 && e3_ke2.content[0].text.includes("1/2025 |"), "rakenteinen: kela_etuudet sarja");
+    const e3_ke3 = await kutsu("kela_etuudet", { alue: "Kymenlaakso", vuosi: 2024 });
+    check(!e3_ke3.isError && e3_ke3.structuredContent.jakso.laji === "vuosi" && e3_ke3.structuredContent.jakso.vuosi === 2024 && e3_ke3.structuredContent.alue.laji === "hyvinvointialue" && e3_ke3.content[0].text.includes("Vuositasolla ei ole"), "rakenteinen: kela_etuudet vuosi");
+    const e3_ke4 = await kutsu("kela_etuudet", { etuus: "tuki" });
+    check(e3_ke4.isError === true && e3_ke4.content[0].text.includes("Useita etuuksia"), "rakenteinen: kela_etuudet virhe");
+    const e3_kv1 = await kutsu("kela_vammaistuet", { alue: "Kotka", kuukausi: "2025-06" });
+    const e3_kv1s = e3_kv1.structuredContent;
+    check(!e3_kv1.isError && e3_kv1s.kuukausi === 202506 && e3_kv1s.tuen_tasot.length > 0 && e3_kv1s.tuen_tasot.every((t) => t.etuus && t.taso && Number.isFinite(t.saajat)) && e3_kv1s.sukupuolet.length > 0 && e3_kv1s.lahde.nimi.includes("Kela") && e3_kv1.content[0].text.includes("Kelan vammaistuet: Kotka (kunta), 6/2025"), "rakenteinen: kela_vammaistuet");
+    const e3_kv2 = await kutsu("kela_vammaistuet", { alue: "koko maa", kuukausi: "2025-06", sairausryhmat: true });
+    check(!e3_kv2.isError && Array.isArray(e3_kv2.structuredContent.sairausryhmat), "rakenteinen: kela_vammaistuet sairauspääryhmät");
+  } finally {
+    palautaVerkko();
+  }
 }
 
 // Salainen polku: kun MCP_PATH_SECRET on asetettu, vain /mcp/<salaisuus> vastaa (sama kuin ennen runkoa).

@@ -560,6 +560,11 @@ const RAKENTEISET = [
   "yrityksen_talous",
   "kaupparekisteri_ilmoitukset",
   "asiakastarkistus",
+  "julkinen_palvelu",
+  "saavutettavuusalue",
+  "osoitteen_sijainti",
+  "kela_etuudet",
+  "kela_vammaistuet",
 ];
 export const TOOLS = MAARITTELYT.filter((t) => !RAKENTEISET.includes(t.name));
 
@@ -1879,6 +1884,13 @@ const PROVISION_FI = { SelfProducedServices: "oma tuotanto", ProcuredServices: "
 const CHARGE_FI = { Chargeable: "maksullinen", FreeOfCharge: "maksuton", Other: "muu" };
 const cut = (t, n) => (t && t.length > n ? `${t.slice(0, n)} …` : t);
 
+/** Lähderivistä ("Lähde: nimi, https://...") lahde-olio: nimi ilman "Lähde: "-alkua ja loppuosoitetta, linkki osoitteesta. */
+function lahdeRivista(rivi, linkki) {
+  const url = linkki ?? rivi.match(/https?:\/\/\S+$/)?.[0];
+  const nimi = rivi.replace(/^Lähde: /, "").replace(/,? ?https?:\/\/\S+$/, "");
+  return url ? { nimi, linkki: url } : { nimi };
+}
+
 const PALVELUJA_ENINTAAN = 200;
 
 async function haeJulkisiaPalvelujaData(args) {
@@ -1914,41 +1926,70 @@ function haeJulkisiaPalvelujaTeksti(d) {
   return clip(out.join("\n"));
 }
 
-async function julkinenPalvelu(args) {
+async function julkinenPalveluData(args) {
   const id = String(args.palvelu ?? "").trim();
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new UserError("Anna palvelun tunniste (GUID) hae_julkisia_palveluja-työkalulta.");
   const budget = newBudget(5);
   const raw = await service(id, budget);
   if (!raw) throw new UserError(`Palvelua ${id} ei löytynyt palvelutietovarannosta.`);
   const s = serviceSummary(raw);
-  const out = [s.name ?? "(nimetön palvelu)"];
-  const orgs = s.orgs.filter((o) => o.name).map((o) => `${o.name} (${ROLE_FI[o.role] ?? o.role}${o.provision ? `, ${PROVISION_FI[o.provision] ?? o.provision}` : ""})`);
+  const orgs = [];
+  for (const o of s.orgs.filter((x) => x.name)) {
+    if (!orgs.some((x) => x.nimi === o.name && x.rooli === o.role && x.jarjestamistapa === (o.provision ?? null))) orgs.push({ nimi: o.name, rooli: o.role, jarjestamistapa: o.provision ?? null });
+  }
+  const chs = await channels(s.channelIds.slice(0, 12), budget).catch(() => []);
+  return {
+    tunniste: id,
+    nimi: s.name ?? null,
+    organisaatiot: orgs,
+    rahoitus: s.funding ?? null,
+    maksullisuus: s.charge ?? null,
+    alue: { tyyppi: s.areaType ?? null, alueet: s.areas },
+    palveluseteli: s.vouchers,
+    tiivistelma: s.summary ?? null,
+    kuvaus: s.description ?? null,
+    edellytykset: s.requirements ?? null,
+    ohje: s.instruction ?? null,
+    maksut: s.chargeInfo ?? null,
+    maaraika: s.deadline ?? null,
+    kasittelyaika: s.processing ?? null,
+    voimassaolo: s.validity ?? null,
+    lainsaadanto: s.legislation,
+    kanavat: chs.map((c) => ({ teksti: channelText(c) })),
+    kanavia_yhteensa: s.channelIds.length,
+    paivitetty: s.modified ?? null,
+    lahde: { ...lahdeRivista(PTV_SOURCE), linkki: "https://palvelutietovaranto.suomi.fi/" },
+  };
+}
+
+function julkinenPalveluTeksti(d) {
+  const out = [d.nimi ?? "(nimetön palvelu)"];
+  const orgs = d.organisaatiot.map((o) => `${o.nimi} (${ROLE_FI[o.rooli] ?? o.rooli}${o.jarjestamistapa ? `, ${PROVISION_FI[o.jarjestamistapa] ?? o.jarjestamistapa}` : ""})`);
   if (orgs.length) out.push(`Organisaatiot: ${[...new Set(orgs)].join("; ")}`);
-  const meta = [s.funding === "PubliclyFunded" ? "julkisesti rahoitettu" : s.funding === "MarketFunded" ? "markkinaehtoinen" : null, s.charge ? CHARGE_FI[s.charge] ?? s.charge : null].filter(Boolean);
+  const meta = [d.rahoitus === "PubliclyFunded" ? "julkisesti rahoitettu" : d.rahoitus === "MarketFunded" ? "markkinaehtoinen" : null, d.maksullisuus ? CHARGE_FI[d.maksullisuus] ?? d.maksullisuus : null].filter(Boolean);
   if (meta.length) out.push(`Palvelu: ${meta.join(", ")}`);
-  if (s.areaType === "Nationwide") out.push("Alue: koko maa");
-  else if (s.areas.length) out.push(`Alue: ${s.areas.join(", ")}`);
-  if (s.vouchers) out.push(`Palveluseteli: käytössä${s.vouchers.length ? ` (${s.vouchers.join("; ")})` : ""}`);
+  if (d.alue.tyyppi === "Nationwide") out.push("Alue: koko maa");
+  else if (d.alue.alueet.length) out.push(`Alue: ${d.alue.alueet.join(", ")}`);
+  if (d.palveluseteli) out.push(`Palveluseteli: käytössä${d.palveluseteli.length ? ` (${d.palveluseteli.join("; ")})` : ""}`);
   for (const [label, text, n] of [
-    ["Tiivistelmä", s.summary, 600],
-    ["Kuvaus", s.description, 2500],
-    ["Kenelle ja edellytykset", s.requirements, 1500],
-    ["Miten asioin", s.instruction, 1200],
-    ["Maksut", s.chargeInfo, 1000],
-    ["Määräaika", s.deadline, 400],
-    ["Käsittelyaika", s.processing, 400],
-    ["Voimassaolo", s.validity, 400],
+    ["Tiivistelmä", d.tiivistelma, 600],
+    ["Kuvaus", d.kuvaus, 2500],
+    ["Kenelle ja edellytykset", d.edellytykset, 1500],
+    ["Miten asioin", d.ohje, 1200],
+    ["Maksut", d.maksut, 1000],
+    ["Määräaika", d.maaraika, 400],
+    ["Käsittelyaika", d.kasittelyaika, 400],
+    ["Voimassaolo", d.voimassaolo, 400],
   ]) {
     if (text) out.push("", `${label}:`, cut(text, n));
   }
-  if (s.legislation.length) out.push("", `Lainsäädäntö: ${s.legislation.slice(0, 10).join("; ")}`);
-  const chs = await channels(s.channelIds.slice(0, 12), budget).catch(() => []);
-  if (chs.length) {
+  if (d.lainsaadanto.length) out.push("", `Lainsäädäntö: ${d.lainsaadanto.slice(0, 10).join("; ")}`);
+  if (d.kanavat.length) {
     out.push("", "Asiointikanavat:");
-    for (const c of chs) out.push(`- ${channelText(c)}`);
-    if (s.channelIds.length > 12) out.push(`… ja ${s.channelIds.length - 12} muuta kanavaa.`);
+    for (const c of d.kanavat) out.push(`- ${c.teksti}`);
+    if (d.kanavia_yhteensa > 12) out.push(`… ja ${d.kanavia_yhteensa - 12} muuta kanavaa.`);
   }
-  if (s.modified) out.push("", `Päivitetty palvelutietovarantoon: ${fmtDate(s.modified)}. Tarkista ajantasaisuus organisaation sivuilta.`);
+  if (d.paivitetty) out.push("", `Päivitetty palvelutietovarantoon: ${fmtDate(d.paivitetty)}. Tarkista ajantasaisuus organisaation sivuilta.`);
   out.push(PTV_SOURCE);
   return clip(out.join("\n"));
 }
@@ -2296,7 +2337,7 @@ async function resolveCenter(args, budget, env) {
   return { lat: c.lat, lon: c.lon, label: `${who}postinumeroalueen ${code} ${c.area.name} asutuksen keskipiste (${c.lat.toFixed(5)}, ${c.lon.toFixed(5)})` };
 }
 
-async function saavutettavuusalue(args, env) {
+async function saavutettavuusalueData(args, env) {
   const budget = newBudget(30);
   const km = Number(String(args.sade_km ?? "10").replace(",", "."));
   if (!(km > 0) || km > SAAV_MAX_KM) throw new UserError(`sade_km: 0,5–${SAAV_MAX_KM} km.`);
@@ -2307,24 +2348,31 @@ async function saavutettavuusalue(args, env) {
   const bbox = bboxAround(c.lat, c.lon, km);
   const { tot, postal } = await summarize(bbox, (lon, lat) => haversineKm(c.lat, c.lon, lat, lon) <= km, budget);
 
-  const out = [`Saavutettavuusalue: ${fmtDec(km, 1)} km linnuntietä, ${c.label}.`, ""];
-  out.push(`Asukkaat alueella: ${fmt(tot.pop)} (${tot.cells} asuttua 1 km ruutua).`);
-  if (tot.pop) {
-    const known = tot.pop - tot.hiddenPop;
-    out.push(`- naiset ${fmt(tot.women)}, miehet ${fmt(tot.men)}; 0–14 v. ${fmt(tot.a0_14)}, 15–64 v. ${fmt(tot.a15_64)}, 65+ v. ${fmt(tot.a65)}`);
-    if (tot.hidden) out.push(`- jakaumat ${fmt(known)} asukkaasta: ${tot.hidden} ruudussa (${fmt(tot.hiddenPop)} as.) on alle 10 asukasta, jolloin sukupuoli ja ikä on salattu`);
-  }
-
   const shown = postal.filter((p) => p.share === null || p.share >= 0.1 || p.inside >= 200);
-  if (shown.length) {
-    out.push("", "Postinumeroalueet (asukkaita alueella / koko postinumeroalue Paavossa):");
-    for (const p of shown.slice(0, 40)) out.push(`- ${p.code} ${p.name}: ${fmt(p.inside)} / ${fmt(p.pop)}${p.share !== null ? ` (${Math.round(p.share * 100)} %)` : ""}`);
-    if (shown.length > 40) out.push(`… ja ${shown.length - 40} muuta.`);
-  }
+  const data = {
+    keskipiste: { selite: c.label, leveysaste: c.lat, pituusaste: c.lon },
+    sade_km: km,
+    kohderyhma: args.kohderyhma ?? "kaikki",
+    asukkaat: {
+      yhteensa: tot.pop,
+      ruutuja: tot.cells,
+      naiset: tot.women,
+      miehet: tot.men,
+      ika_0_14: tot.a0_14,
+      ika_15_64: tot.a15_64,
+      ika_65_plus: tot.a65,
+      salattuja_ruutuja: tot.hidden ?? 0,
+      salattuja_asukkaita: tot.hiddenPop ?? 0,
+    },
+    postinumeroalueet: shown.slice(0, 40).map((p) => ({ koodi: p.code, nimi: p.name, alueella: p.inside, yhteensa: p.pop, osuus: p.share })),
+    postinumeroalueita_yhteensa: shown.length,
+    yritykset: null,
+    geokoodattu: !!c.source,
+  };
 
   if (ind) {
     const codes = postal.filter((p) => p.share !== null && p.share >= 0.5).map((p) => p.code);
-    if (!codes.length) out.push("", "Yhtään postinumeroaluetta ei ole pääosin alueella, joten yrityksiä ei laskettu.");
+    if (!codes.length) data.yritykset = { tila: "ei_alueita", toimiala: { koodi: ind.code, nimi: ind.name ?? null } };
     else {
       const use = codes.slice(0, SAAV_MAX_CODES);
       const byId = new Set();
@@ -2336,10 +2384,48 @@ async function saavutettavuusalue(args, env) {
       }
       const n = byId.size;
       const base = tot[target.key];
+      data.yritykset = {
+        tila: "laskettu",
+        toimiala: { koodi: ind.code, nimi: ind.name ?? null },
+        alueita: use.length,
+        alueita_kaikki: codes.length,
+        yrityksia: n,
+        vahintaan: !!truncated,
+        kohderyhma_nimi: target.label,
+        kohderyhma_asukkaita: base,
+        asukkaita_per_yritys: n ? base / n : null,
+      };
+    }
+  }
+  data.lahde = lahdeRivista(SAAV_SOURCE, "https://stat.fi/tup/paavo");
+  data.lahteet = [data.lahde, ...(ind ? [YTJ_LAHDE] : []), ...(c.source ? [lahdeRivista(c.source)] : [])];
+  return data;
+}
+
+function saavutettavuusalueTeksti(d) {
+  const tot = d.asukkaat;
+  const out = [`Saavutettavuusalue: ${fmtDec(d.sade_km, 1)} km linnuntietä, ${d.keskipiste.selite}.`, ""];
+  out.push(`Asukkaat alueella: ${fmt(tot.yhteensa)} (${tot.ruutuja} asuttua 1 km ruutua).`);
+  if (tot.yhteensa) {
+    const known = tot.yhteensa - tot.salattuja_asukkaita;
+    out.push(`- naiset ${fmt(tot.naiset)}, miehet ${fmt(tot.miehet)}; 0–14 v. ${fmt(tot.ika_0_14)}, 15–64 v. ${fmt(tot.ika_15_64)}, 65+ v. ${fmt(tot.ika_65_plus)}`);
+    if (tot.salattuja_ruutuja) out.push(`- jakaumat ${fmt(known)} asukkaasta: ${tot.salattuja_ruutuja} ruudussa (${fmt(tot.salattuja_asukkaita)} as.) on alle 10 asukasta, jolloin sukupuoli ja ikä on salattu`);
+  }
+
+  if (d.postinumeroalueet.length) {
+    out.push("", "Postinumeroalueet (asukkaita alueella / koko postinumeroalue Paavossa):");
+    for (const p of d.postinumeroalueet) out.push(`- ${p.koodi} ${p.nimi}: ${fmt(p.alueella)} / ${fmt(p.yhteensa)}${p.osuus !== null ? ` (${Math.round(p.osuus * 100)} %)` : ""}`);
+    if (d.postinumeroalueita_yhteensa > 40) out.push(`… ja ${d.postinumeroalueita_yhteensa - 40} muuta.`);
+  }
+
+  const y = d.yritykset;
+  if (y) {
+    if (y.tila === "ei_alueita") out.push("", "Yhtään postinumeroaluetta ei ole pääosin alueella, joten yrityksiä ei laskettu.");
+    else {
       out.push(
         "",
-        `Yritykset toimialalla ${ind.code}${ind.name ? ` ${ind.name}` : ""} postinumeroalueilla, joiden asukkaista vähintään puolet on alueella (${use.length}${codes.length > use.length ? `/${codes.length}` : ""} aluetta): ${n}${truncated ? "+" : ""}.`,
-        n ? `${target.label}: ${fmt(base)}, eli ${fmt(base / n)} per yritys.` : "Ei yrityksiä.",
+        `Yritykset toimialalla ${y.toimiala.koodi}${y.toimiala.nimi ? ` ${y.toimiala.nimi}` : ""} postinumeroalueilla, joiden asukkaista vähintään puolet on alueella (${y.alueita}${y.alueita_kaikki > y.alueita ? `/${y.alueita_kaikki}` : ""} aluetta): ${y.yrityksia}${y.vahintaan ? "+" : ""}.`,
+        y.yrityksia ? `${y.kohderyhma_nimi}: ${fmt(y.kohderyhma_asukkaita)}, eli ${fmt(y.asukkaita_per_yritys)} per yritys.` : "Ei yrityksiä.",
         YTJ_NOTE,
       );
     }
@@ -2349,7 +2435,7 @@ async function saavutettavuusalue(args, env) {
     "",
     "Laskenta: väestöruudun keskipiste säteen sisällä. Ruutu kuuluu postinumeroalueeseen keskipisteensä mukaan, joten osuudet ovat likimääräisiä. Säde on linnuntietä, ei ajomatka.",
     SAAV_SOURCE,
-    ...(c.source ? [c.source] : []),
+    ...(d.geokoodattu ? [MML_SOURCE] : []),
   );
   return clip(out.join("\n"));
 }
@@ -2528,15 +2614,25 @@ async function geocodeOrExplain(text, env, budget, size = 5) {
   }
 }
 
-async function osoitteenSijainti(args, env) {
+async function osoitteenSijaintiData(args, env) {
   const budget = newBudget(5);
   const q = String(args.osoite ?? "").trim();
   if (q.length < 2) throw new UserError("Anna osoite tai paikannimi.");
   const hits = await geocodeOrExplain(q, env, budget, 5);
-  if (!hits.length) return `Osoitetta tai paikannimeä "${q}" ei löytynyt. Lisää kunta, esim. "Keskuskatu 10, Kotka".\n\n${MML_SOURCE}`;
-  const lines = [`Osoitteen sijainti: "${q}" (${hits.length} osumaa, paras ensin)`, ""];
-  for (const h of hits) {
-    lines.push(`- ${h.label}: ${h.lat.toFixed(5)}, ${h.lon.toFixed(5)}${h.postinumero ? `, postinumero ${h.postinumero}` : ""}${h.kunta ? `, ${h.kunta}` : ""}${h.lahde ? ` (${h.lahde})` : ""}`);
+  return {
+    osoite: q,
+    tila: hits.length ? "loytyi" : "ei_loytynyt",
+    osumat: hits.map((h) => ({ selite: h.label, leveysaste: h.lat, pituusaste: h.lon, postinumero: h.postinumero ?? null, kunta: h.kunta ?? null, lahde: h.lahde ?? null })),
+    lahde: lahdeRivista(MML_SOURCE),
+  };
+}
+
+function osoitteenSijaintiTeksti(d) {
+  const q = d.osoite;
+  if (!d.osumat.length) return `Osoitetta tai paikannimeä "${q}" ei löytynyt. Lisää kunta, esim. "Keskuskatu 10, Kotka".\n\n${MML_SOURCE}`;
+  const lines = [`Osoitteen sijainti: "${q}" (${d.osumat.length} osumaa, paras ensin)`, ""];
+  for (const h of d.osumat) {
+    lines.push(`- ${h.selite}: ${h.leveysaste.toFixed(5)}, ${h.pituusaste.toFixed(5)}${h.postinumero ? `, postinumero ${h.postinumero}` : ""}${h.kunta ? `, ${h.kunta}` : ""}${h.lahde ? ` (${h.lahde})` : ""}`);
   }
   lines.push("", "Koordinaatit WGS84, leveysaste ensin. Tieosoitteen kohta on arvioitu tienumeroinnin perusteella.", "", MML_SOURCE);
   return lines.join("\n");
@@ -2559,14 +2655,17 @@ async function kelaArea(input, budget) {
   return area;
 }
 
-const areaKind = (a) => (a.kind === "maa" ? "" : a.kind === "kunta" ? " (kunta)" : ` (${a.nros.length} kuntaa)`);
-const avg = (eur, n) => (n > 0 ? fmtDec(eur / n, 0) : "–");
 
-async function kelaEtuudet(args) {
+const KELA_ETUUDET_LAHDE = { nimi: "Kela, Kelasto (avoin data avoindata.fi, CC BY 4.0)", linkki: kela.KELA_URL.etuudet };
+const kelaAlue = (a) => ({ nimi: a.label, laji: a.kind, kuntia: a.nros ? a.nros.length : null });
+const kelaAlueTeksti = (a) => (a.laji === "maa" ? "" : a.laji === "kunta" ? " (kunta)" : ` (${a.kuntia} kuntaa)`);
+const eurPerSaaja = (eur, n) => (n > 0 ? eur / n : null);
+const avgFmt = (x) => (x === null ? "–" : fmtDec(x, 0));
+
+async function kelaEtuudetData(args) {
   const budget = newBudget();
   const area = await kelaArea(args.alue, budget);
   const latest = await kela.latestMonth(budget);
-  const src = `${kela.KELA_SOURCE}, Kelan etuuksien saajat ja maksetut etuudet: ${kela.KELA_URL.etuudet}`;
 
   if (args.etuus) {
     const names = await kela.benefitNames(budget);
@@ -2582,18 +2681,14 @@ async function kelaEtuudet(args) {
     if (kela.addMonths(from, 120) < to) throw new UserError("Sarjassa voi olla enintään 120 kuukautta.");
     const rows = await kela.benefitSeries(area, hits[0], from, to, budget);
     if (!rows.length) throw new UserError(`Ei tietoja ajalta ${kela.ymLabel(from)}–${kela.ymLabel(to)}. Kuukausitiedot alkavat 1/2018, viimeisin ${kela.ymLabel(latest)}.`);
-    const lines = [
-      `Kela: ${hits[0]}, ${area.label}${areaKind(area)}, ${kela.ymLabel(rows[0].ym)}–${kela.ymLabel(rows.at(-1).ym)}`,
-      "",
-      "Kuukausi | Saajat | Maksettu € | € / saaja",
-      ...rows.map((r) => `${kela.ymLabel(r.ym)} | ${fmt(r.saajat)} | ${fmt(r.eur)} | ${avg(r.e_l, r.s_l)}`),
-      "",
-      ...KELA_NOTES.slice(1),
-      "Pienissä luvuissa (alle 5 saajaa) arvot eivät aina ole tarkkoja.",
-      "",
-      src,
-    ];
-    return clip(lines.join("\n"));
+    return {
+      tyyppi: "sarja",
+      etuus: hits[0],
+      alue: kelaAlue(area),
+      kuukaudet: rows.map((r) => ({ kuukausi: r.ym, saajat: r.saajat, maksettu_eur: r.eur, eur_per_saaja: eurPerSaaja(r.e_l, r.s_l) })),
+      viimeisin_kuukausi: latest,
+      lahde: KELA_ETUUDET_LAHDE,
+    };
   }
 
   const yearly = args.vuosi !== undefined && args.vuosi !== null && args.vuosi !== "";
@@ -2611,26 +2706,57 @@ async function kelaEtuudet(args) {
   if (!rows.length) {
     throw new UserError(yearly ? `Vuoden ${Math.floor(ym / 100)} tietoja ei ole vielä julkaistu.` : `Kuukauden ${kela.ymLabel(ym)} tietoja ei löytynyt.`);
   }
-  const total = rows.reduce((s, r) => s + r.eur, 0);
+  return {
+    tyyppi: "yhteenveto",
+    alue: kelaAlue(area),
+    jakso: yearly ? { laji: "vuosi", vuosi: Math.floor(ym / 100) } : { laji: "kuukausi", kuukausi: ym },
+    etuudet: rows.map((r) => ({ etuus: r.etuus, saajat: r.saajat, maksettu_eur: r.eur, eur_per_saaja: eurPerSaaja(r.e_l, r.s_l) })),
+    maksettu_yhteensa: rows.reduce((s, r) => s + r.eur, 0),
+    viimeisin_kuukausi: latest,
+    lahde: KELA_ETUUDET_LAHDE,
+  };
+}
+
+function kelaEtuudetTeksti(d) {
+  const src = `${kela.KELA_SOURCE}, Kelan etuuksien saajat ja maksetut etuudet: ${kela.KELA_URL.etuudet}`;
+  if (d.tyyppi === "sarja") {
+    const lines = [
+      `Kela: ${d.etuus}, ${d.alue.nimi}${kelaAlueTeksti(d.alue)}, ${kela.ymLabel(d.kuukaudet[0].kuukausi)}–${kela.ymLabel(d.kuukaudet.at(-1).kuukausi)}`,
+      "",
+      "Kuukausi | Saajat | Maksettu € | € / saaja",
+      ...d.kuukaudet.map((r) => `${kela.ymLabel(r.kuukausi)} | ${fmt(r.saajat)} | ${fmt(r.maksettu_eur)} | ${avgFmt(r.eur_per_saaja)}`),
+      "",
+      ...KELA_NOTES.slice(1),
+      "Pienissä luvuissa (alle 5 saajaa) arvot eivät aina ole tarkkoja.",
+      "",
+      src,
+    ];
+    return clip(lines.join("\n"));
+  }
+  const yearly = d.jakso.laji === "vuosi";
   const lines = [
-    `Kelan etuudet: ${area.label}${areaKind(area)}, ${yearly ? `vuosi ${Math.floor(ym / 100)}` : kela.ymLabel(ym)}`,
+    `Kelan etuudet: ${d.alue.nimi}${kelaAlueTeksti(d.alue)}, ${yearly ? `vuosi ${d.jakso.vuosi}` : kela.ymLabel(d.jakso.kuukausi)}`,
     "",
     "Etuus | Saajat | Maksettu € | € / saaja",
-    ...rows.map((r) => `${r.etuus} | ${r.saajat ? fmt(r.saajat) : "–"} | ${fmt(r.eur)} | ${avg(r.e_l, r.s_l)}`),
-    `Maksettu yhteensä | | ${fmt(total)} |`,
+    ...d.etuudet.map((r) => `${r.etuus} | ${r.saajat ? fmt(r.saajat) : "–"} | ${fmt(r.maksettu_eur)} | ${avgFmt(r.eur_per_saaja)}`),
+    `Maksettu yhteensä | | ${fmt(d.maksettu_yhteensa)} |`,
     "",
     ...(yearly ? [KELA_YEARLY_NOTE] : []),
     ...KELA_NOTES,
     "Negatiivinen summa tarkoittaa, että palautuksia oli enemmän kuin maksuja.",
     "Sairaanhoitokorvauksista puuttuvat työterveyshuolto ja opiskelijoiden terveydenhuolto.",
-    `Kuukausitiedot päivittyvät kuukausittain 20. päivään mennessä; viimeisin ${kela.ymLabel(latest)}.`,
+    `Kuukausitiedot päivittyvät kuukausittain 20. päivään mennessä; viimeisin ${kela.ymLabel(d.viimeisin_kuukausi)}.`,
     "",
     src,
   ];
   return clip(lines.join("\n"));
 }
 
-async function kelaVammaistuet(args) {
+const KELA_VAMMAISTUET_LAHDE = { nimi: "Kela, Kelasto (avoin data avoindata.fi, CC BY 4.0)", linkki: kela.KELA_URL.vammaistuet };
+const VT_ETUUDET = ["Alle 16-vuotiaan vammaistuki", "16 vuotta täyttäneen vammaistuki", "Eläkettä saavan hoitotuki", "Yhteensä"];
+const VT_TASOT = ["Perustuki", "Korotettu tuki", "Ylin tuki", "Suojattu tuki", "Yhteensä"];
+
+async function kelaVammaistuetData(args) {
   const budget = newBudget();
   const area = await kelaArea(args.alue, budget);
   const res = await kela.vammaistukiResources(budget);
@@ -2647,32 +2773,40 @@ async function kelaVammaistuet(args) {
   if (!r) throw new UserError(`Vammaistukitiedot ovat vuosilta ${years[0]}–${years.at(-1)}.`);
   const d = await kela.disabilityFor(r.id, area, ym, { byDiagnosis: !!args.sairausryhmat, budget });
   if (!d.tasot.length) throw new UserError(`Kuukauden ${kela.ymLabel(ym)} tietoja ei löytynyt.`);
+  const rivi = (x, avain, kentta) => ({ etuus: x.etuus, [avain]: x[kentta], saajat: x.saajat, maksettu_eur: x.eur });
+  return {
+    alue: kelaAlue(area),
+    kuukausi: ym,
+    tuen_tasot: d.tasot.map((x) => rivi(x, "taso", "etuustaso")),
+    sukupuolet: d.sukupuolet.map((x) => rivi(x, "sukupuoli", "sukupuoli")),
+    ikaryhmat: d.iat.map((x) => rivi(x, "ikaryhma", "ikaryhma")),
+    sairausryhmat: args.sairausryhmat ? d.diag.filter((x) => x.etuus === "Yhteensä").sort((a, b) => b.saajat - a.saajat).map((x) => ({ sairauspaaryhma: x.sairauspaaryhma, saajat: x.saajat, maksettu_eur: x.eur })) : null,
+    lahde: KELA_VAMMAISTUET_LAHDE,
+  };
+}
 
-  const ETUUDET = ["Alle 16-vuotiaan vammaistuki", "16 vuotta täyttäneen vammaistuki", "Eläkettä saavan hoitotuki", "Yhteensä"];
-  const TASOT = ["Perustuki", "Korotettu tuki", "Ylin tuki", "Suojattu tuki", "Yhteensä"];
+function kelaVammaistuetTeksti(d) {
   const get = (rows, key, et, val) => rows.find((x) => x.etuus === et && x[key] === val);
-  const cell = (x) => (x ? `${fmt(x.saajat)} (${fmt(x.eur)} €)` : "–");
-
+  const cell = (x) => (x ? `${fmt(x.saajat)} (${fmt(x.maksettu_eur)} €)` : "–");
   const lines = [
-    `Kelan vammaistuet: ${area.label}${areaKind(area)}, ${kela.ymLabel(ym)}`,
+    `Kelan vammaistuet: ${d.alue.nimi}${kelaAlueTeksti(d.alue)}, ${kela.ymLabel(d.kuukausi)}`,
     "Solussa saajat ja suluissa kuukauden aikana maksetut eurot.",
     "",
-    `Tuen taso | ${ETUUDET.join(" | ")}`,
-    ...TASOT.map((t) => `${t} | ${ETUUDET.map((e) => cell(get(d.tasot, "etuustaso", e, t))).join(" | ")}`),
+    `Tuen taso | ${VT_ETUUDET.join(" | ")}`,
+    ...VT_TASOT.map((t) => `${t} | ${VT_ETUUDET.map((e) => cell(get(d.tuen_tasot, "taso", e, t))).join(" | ")}`),
     "",
-    `Sukupuoli | ${ETUUDET.join(" | ")}`,
+    `Sukupuoli | ${VT_ETUUDET.join(" | ")}`,
     ...["Nainen", "Mies", "Tuntematon"]
       .filter((g) => d.sukupuolet.some((x) => x.sukupuoli === g))
-      .map((g) => `${g} | ${ETUUDET.map((e) => cell(get(d.sukupuolet, "sukupuoli", e, g))).join(" | ")}`),
+      .map((g) => `${g} | ${VT_ETUUDET.map((e) => cell(get(d.sukupuolet, "sukupuoli", e, g))).join(" | ")}`),
     "",
-    `Ikäryhmä | ${ETUUDET.map((e) => e.replace(" vammaistuki", "")).join(" | ")} (saajat)`,
+    `Ikäryhmä | ${VT_ETUUDET.map((e) => e.replace(" vammaistuki", "")).join(" | ")} (saajat)`,
   ];
-  const ages = [...new Set(d.iat.map((x) => x.ikaryhma))].sort((a, b) => (Number.isNaN(parseInt(a)) ? 999 : parseInt(a)) - (Number.isNaN(parseInt(b)) ? 999 : parseInt(b)));
-  for (const a of ages) lines.push(`${a} | ${ETUUDET.map((e) => fmt(get(d.iat, "ikaryhma", e, a)?.saajat ?? 0)).join(" | ")}`);
-  if (args.sairausryhmat) {
+  const ages = [...new Set(d.ikaryhmat.map((x) => x.ikaryhma))].sort((a, b) => (Number.isNaN(parseInt(a)) ? 999 : parseInt(a)) - (Number.isNaN(parseInt(b)) ? 999 : parseInt(b)));
+  for (const a of ages) lines.push(`${a} | ${VT_ETUUDET.map((e) => fmt(get(d.ikaryhmat, "ikaryhma", e, a)?.saajat ?? 0)).join(" | ")}`);
+  if (d.sairausryhmat) {
     lines.push("", "Sairauspääryhmä (kaikki vammaistuet) | Saajat | Maksettu €");
-    const diag = d.diag.filter((x) => x.etuus === "Yhteensä").sort((a, b) => b.saajat - a.saajat);
-    for (const x of diag) lines.push(`${x.sairauspaaryhma} | ${fmt(x.saajat)} | ${fmt(x.eur)}`);
+    for (const x of d.sairausryhmat) lines.push(`${x.sairauspaaryhma} | ${fmt(x.saajat)} | ${fmt(x.maksettu_eur)}`);
   }
   lines.push(
     "",
@@ -3241,11 +3375,6 @@ async function avoimetTyopaikat(args) {
 }
 
 const HANDLERS = {
-  julkinen_palvelu: julkinenPalvelu,
-  saavutettavuusalue,
-  osoitteen_sijainti: osoitteenSijainti,
-  kela_etuudet: kelaEtuudet,
-  kela_vammaistuet: kelaVammaistuet,
   hae_tutkintoja: haeTutkintoja,
   tutkinnon_peruste: tutkinnonPeruste,
   tutkinnon_osaaminen: tutkinnonOsaaminen,
@@ -3370,6 +3499,17 @@ const YRITYS_OTSIKKO = {
   },
   required: ["nimi"],
 };
+const KELA_ALUE = {
+  type: "object",
+  properties: { nimi: { type: "string" }, laji: { type: "string", enum: ["maa", "kunta", "hyvinvointialue"] }, kuntia: { anyOf: [{ type: "integer" }, { type: "null" }], description: "Alueen kuntien määrä; null = koko maa." } },
+  required: ["nimi", "laji", "kuntia"],
+};
+const VT_RIVI = {
+  etuus: { type: "string", description: "Alle 16-vuotiaan vammaistuki, 16 vuotta täyttäneen vammaistuki, Eläkettä saavan hoitotuki tai Yhteensä." },
+  saajat: { type: "number" },
+  maksettu_eur: { type: "number" },
+};
+
 const JAKSO = { type: "object", properties: { alkaa: { type: "string" }, paattyy: { type: "string" } }, required: ["alkaa", "paattyy"] };
 
 const RAKENNE = {
@@ -4202,6 +4342,220 @@ const RAKENNE = {
         lahde: LAHDE_SKEEMA,
       },
       required: ["tila", "y_tunnus", "lahde"],
+    },
+  },
+  julkinen_palvelu: {
+    hae: julkinenPalveluData,
+    teksti: julkinenPalveluTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        tunniste: { type: "string" },
+        nimi: STR_NULL,
+        organisaatiot: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              nimi: { type: "string" },
+              rooli: { type: "string", description: "PTV:n roolikoodi, esim. Responsible, Producer, OtherResponsible." },
+              jarjestamistapa: { ...STR_NULL, description: "PTV:n järjestämistapa, esim. SelfProducedServices, ProcuredServices." },
+            },
+            required: ["nimi", "rooli", "jarjestamistapa"],
+          },
+        },
+        rahoitus: { ...STR_NULL, description: "PubliclyFunded tai MarketFunded." },
+        maksullisuus: { ...STR_NULL, description: "Chargeable, FreeOfCharge tai Other." },
+        alue: {
+          type: "object",
+          properties: { tyyppi: { ...STR_NULL, description: "Nationwide = koko maa." }, alueet: { type: "array", items: { type: "string" } } },
+          required: ["tyyppi", "alueet"],
+        },
+        palveluseteli: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }], description: "null: palveluseteli ei käytössä; lista (myös tyhjä): käytössä." },
+        tiivistelma: STR_NULL,
+        kuvaus: { ...STR_NULL, description: "Koko teksti; tekstitulosteessa lyhennetty 2 500 merkkiin." },
+        edellytykset: STR_NULL,
+        ohje: STR_NULL,
+        maksut: STR_NULL,
+        maaraika: STR_NULL,
+        kasittelyaika: STR_NULL,
+        voimassaolo: STR_NULL,
+        lainsaadanto: { type: "array", items: { type: "string" } },
+        kanavat: {
+          type: "array",
+          description: "Enintään 12 asiointikanavaa tiiviinä tekstinä.",
+          items: { type: "object", properties: { teksti: { type: "string" } }, required: ["teksti"] },
+        },
+        kanavia_yhteensa: { type: "integer" },
+        paivitetty: STR_NULL,
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["tunniste", "nimi", "organisaatiot", "alue", "lainsaadanto", "kanavat", "kanavia_yhteensa", "lahde"],
+    },
+  },
+  saavutettavuusalue: {
+    hae: saavutettavuusalueData,
+    teksti: saavutettavuusalueTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        keskipiste: {
+          type: "object",
+          properties: { selite: { type: "string" }, leveysaste: { type: "number" }, pituusaste: { type: "number" } },
+          required: ["selite", "leveysaste", "pituusaste"],
+        },
+        sade_km: { type: "number", description: "Linnuntietä, ei ajomatka." },
+        kohderyhma: { type: "string" },
+        asukkaat: {
+          type: "object",
+          description: "Säteen sisällä olevien 1 km väestöruutujen keskipisteiden asukkaat.",
+          properties: {
+            yhteensa: { type: "number" },
+            ruutuja: { type: "integer", description: "Asuttuja 1 km ruutuja." },
+            naiset: { type: "number" },
+            miehet: { type: "number" },
+            ika_0_14: { type: "number" },
+            ika_15_64: { type: "number" },
+            ika_65_plus: { type: "number" },
+            salattuja_ruutuja: { type: "integer", description: "Ruudut, joissa alle 10 asukasta (sukupuoli ja ikä salattu)." },
+            salattuja_asukkaita: { type: "number" },
+          },
+          required: ["yhteensa", "ruutuja", "naiset", "miehet", "ika_0_14", "ika_15_64", "ika_65_plus", "salattuja_ruutuja", "salattuja_asukkaita"],
+        },
+        postinumeroalueet: {
+          type: "array",
+          description: "Alueet, joiden osuus on vähintään 10 % tai joilla on vähintään 200 asukasta alueella; enintään 40.",
+          items: {
+            type: "object",
+            properties: {
+              koodi: { type: "string" },
+              nimi: { type: "string" },
+              alueella: { type: "number", description: "Asukkaita säteen sisällä." },
+              yhteensa: { type: "number", description: "Koko postinumeroalueen asukkaat Paavossa." },
+              osuus: { ...LUKU_TAI_NULL, description: "Alueella / yhteensä (0–1)." },
+            },
+            required: ["koodi", "nimi", "alueella", "yhteensa", "osuus"],
+          },
+        },
+        postinumeroalueita_yhteensa: { type: "integer", description: "Ehdon täyttäviä alueita ennen 40:n rajausta." },
+        yritykset: {
+          anyOf: [
+            {
+              type: "object",
+              description: "Vain kun toimiala annettiin.",
+              properties: {
+                tila: { type: "string", enum: ["laskettu", "ei_alueita"], description: "ei_alueita: yhtään postinumeroaluetta ei ole pääosin alueella." },
+                toimiala: { type: "object", properties: { koodi: { type: "string" }, nimi: STR_NULL }, required: ["koodi"] },
+                alueita: { type: "integer", description: "Laskettuja postinumeroalueita (enintään 25)." },
+                alueita_kaikki: { type: "integer" },
+                yrityksia: { type: "integer" },
+                vahintaan: { type: "boolean", description: "true: lukua rajattiin, todellinen määrä on vähintään tämä." },
+                kohderyhma_nimi: { type: "string" },
+                kohderyhma_asukkaita: { type: "number" },
+                asukkaita_per_yritys: LUKU_TAI_NULL,
+              },
+              required: ["tila", "toimiala"],
+            },
+            { type: "null" },
+          ],
+        },
+        geokoodattu: { type: "boolean", description: "Keskipiste haettu osoitteesta Maanmittauslaitoksen geokoodauksella." },
+        lahde: LAHDE_SKEEMA,
+        lahteet: { type: "array", items: LAHDE_SKEEMA },
+      },
+      required: ["keskipiste", "sade_km", "kohderyhma", "asukkaat", "postinumeroalueet", "postinumeroalueita_yhteensa", "yritykset", "geokoodattu", "lahde", "lahteet"],
+    },
+  },
+  osoitteen_sijainti: {
+    hae: osoitteenSijaintiData,
+    teksti: osoitteenSijaintiTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        osoite: { type: "string" },
+        tila: { type: "string", enum: ["loytyi", "ei_loytynyt"] },
+        osumat: {
+          type: "array",
+          description: "Paras ensin, enintään 5. Koordinaatit WGS84.",
+          items: {
+            type: "object",
+            properties: {
+              selite: { type: "string" },
+              leveysaste: { type: "number" },
+              pituusaste: { type: "number" },
+              postinumero: STR_NULL,
+              kunta: STR_NULL,
+              lahde: { ...STR_NULL, description: "Osumatyyppi: rakennuksen osoite, tieosoite tai paikannimi." },
+            },
+            required: ["selite", "leveysaste", "pituusaste", "postinumero", "kunta", "lahde"],
+          },
+        },
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["osoite", "tila", "osumat", "lahde"],
+    },
+  },
+  kela_etuudet: {
+    hae: kelaEtuudetData,
+    teksti: kelaEtuudetTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        tyyppi: { type: "string", enum: ["sarja", "yhteenveto"], description: "sarja: yhden etuuden kuukausisarja (etuus annettu); yhteenveto: kaikki etuudet yhdeltä kuukaudelta tai vuodelta." },
+        etuus: { type: "string", description: "Vain sarjalla." },
+        alue: KELA_ALUE,
+        kuukaudet: {
+          type: "array",
+          description: "Vain sarjalla.",
+          items: {
+            type: "object",
+            properties: { kuukausi: { type: "integer", description: "vvvvkk, esim. 202512." }, saajat: { type: "number" }, maksettu_eur: { type: "number" }, eur_per_saaja: LUKU_TAI_NULL },
+            required: ["kuukausi", "saajat", "maksettu_eur", "eur_per_saaja"],
+          },
+        },
+        jakso: {
+          type: "object",
+          description: "Vain yhteenvedolla.",
+          properties: { laji: { type: "string", enum: ["kuukausi", "vuosi"] }, kuukausi: { type: "integer", description: "vvvvkk." }, vuosi: { type: "integer" } },
+          required: ["laji"],
+        },
+        etuudet: {
+          type: "array",
+          description: "Vain yhteenvedolla, maksetuin etuus ensin. Vuositasolla saajia ei ole kaikilla etuuksilla.",
+          items: {
+            type: "object",
+            properties: { etuus: { type: "string" }, saajat: { type: "number" }, maksettu_eur: { type: "number" }, eur_per_saaja: LUKU_TAI_NULL },
+            required: ["etuus", "saajat", "maksettu_eur", "eur_per_saaja"],
+          },
+        },
+        maksettu_yhteensa: { type: "number", description: "Vain yhteenvedolla; negatiivinen = palautuksia enemmän kuin maksuja." },
+        viimeisin_kuukausi: { type: "integer", description: "Aineiston viimeisin kuukausi vvvvkk." },
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["tyyppi", "alue", "viimeisin_kuukausi", "lahde"],
+    },
+  },
+  kela_vammaistuet: {
+    hae: kelaVammaistuetData,
+    teksti: kelaVammaistuetTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        alue: KELA_ALUE,
+        kuukausi: { type: "integer", description: "vvvvkk." },
+        tuen_tasot: { type: "array", items: { type: "object", properties: { ...VT_RIVI, taso: { type: "string" } }, required: ["etuus", "taso", "saajat", "maksettu_eur"] } },
+        sukupuolet: { type: "array", items: { type: "object", properties: { ...VT_RIVI, sukupuoli: { type: "string" } }, required: ["etuus", "sukupuoli", "saajat", "maksettu_eur"] } },
+        ikaryhmat: { type: "array", items: { type: "object", properties: { ...VT_RIVI, ikaryhma: { type: "string" } }, required: ["etuus", "ikaryhma", "saajat", "maksettu_eur"] } },
+        sairausryhmat: {
+          anyOf: [
+            { type: "array", items: { type: "object", properties: { sairauspaaryhma: { type: "string" }, saajat: { type: "number" }, maksettu_eur: { type: "number" } }, required: ["sairauspaaryhma", "saajat", "maksettu_eur"] } },
+            { type: "null" },
+          ],
+          description: "Vain kun sairausryhmat: true (kaikki vammaistuet yhteensä).",
+        },
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["alue", "kuukausi", "tuen_tasot", "sukupuolet", "ikaryhmat", "sairausryhmat", "lahde"],
     },
   },
 };
