@@ -1,4 +1,4 @@
-// mcp-runko 1.2.1 sha256:4509eb088ddc3221db87c60259d35b2c9bdfa0912624882684621feef02143d0. Älä muokkaa tässä repossa: tämä on kopio yhteisestä rungosta (MIT).
+// mcp-runko 1.3.0 sha256:f47179802c101e88ee3c3a6006503416d1886a5f6050383f0d0f0fc9a1a32a0f. Älä muokkaa tässä repossa: tämä on kopio yhteisestä rungosta (MIT).
 // mcp-runko: MCP-liitinten yhteinen runko (Streamable HTTP, tilaton, JSON-vastaukset) Cloudflare Workerissa.
 // MIT-lisenssi. Ei riippuvuuksia. Toimii Workerissa ja Node 22:ssa (Web Crypto, Request, Response).
 //
@@ -11,6 +11,9 @@
 // skeematarkistin (testitila ja valinnainen syötteen tarkistus), yhteensopivuusvaroitukset sekä protokolla
 // 2026-07-28 (tilaton, ei initializea; server/discover, _meta, resultType, ttlMs ja cacheScope, Mcp-Method-
 // ja Mcp-Name-otsakkeet, x-mcp-header) vanhojen versioiden rinnalla (dual-era).
+// 1.3.0: OAuth-virhekuvaukset suomeksi (otsakkeessa ASCII), 403 insufficient_scope tunnetulle työkalulle, jonka scope
+// puuttuu (MCP 2025-11-25 Scope Challenge), tuntematon työkalu -32602 myös käyttörajan täytyttyä, tunnistus.resurssi ei
+// saa olla salaisen polun alla (/mcp/...), cacheScope private aina kun lista rajataan, ja OAuth-polun Origin-päätös kirjattu.
 // 1.2.1: tuntematon työkalu on JSON-RPC-virhe -32602 (ei isError-tulos); NaytettavaVirhe-viesti rajataan 500 merkkiin.
 // 1.2.0: valinnainen tunnistus (OAuth-resurssipalvelin): RFC 9728 -metatiedot, 401-haaste, tunnuksen
 // tarkistus (audience, voimassaolo, scope; 403 insufficient_scope), ctx.auth ja oikeudet scopesta.
@@ -26,7 +29,7 @@
 // MCP Inspector: selaimesta suoraan tehty yhteys saa 403 (vieras Origin). Käytä Inspectorin proxy-tilaa
 // (palvelinpuolen yhteys ilman Originia); localhostia ei lisätä tuotannon sallittuihin.
 
-export const RUNKO_VERSIO = "1.2.1";
+export const RUNKO_VERSIO = "1.3.0";
 
 // Initialize-kättelyllä neuvoteltavat (vanhat, "legacy") protokollaversiot, uusin ensin. Jos asiakas pyytää muuta,
 // vastataan uusimmalla (Lifecycle, Version Negotiation).
@@ -222,6 +225,11 @@ function lueTunnistus(t, polku) {
   if (palvelin.pathname !== "/") throw new Error("luoPalvelin: tunnistus.palvelin on pelkkä origin (esim. https://tunnistus.example).");
   const resurssi = httpsOsoite(t.resurssi, "resurssi");
   if (resurssi.pathname === "/" || resurssi.pathname.endsWith("/")) throw new Error("luoPalvelin: tunnistus.resurssi on liittimen MCP-osoite (esim. https://liitin.example/mcp).");
+  // 1.3.0: resurssi näkyy julkisessa metatiedossa, joten se ei saa olla salaisen polun muotoa /mcp/<salaisuus>
+  // (salaisuus vuotaisi, ja polun koodattu muoto osuisi salaisen polun reittiin ilman scope-rajausta).
+  if (resurssi.pathname.toLowerCase().startsWith("/mcp/")) {
+    throw new Error("luoPalvelin: tunnistus.resurssi ei saa olla salaisen polun alla (/mcp/...); käytä esim. https://liitin.example/mcp.");
+  }
   if (!Array.isArray(t.scopet) || !t.scopet.length || !t.scopet.every((s) => typeof s === "string" && SCOPE.test(s))) {
     throw new Error("luoPalvelin: tunnistus.scopet on ei-tyhjä lista scopeja (ei välilyöntejä eikä lainausmerkkejä).");
   }
@@ -760,7 +768,7 @@ export function luoPalvelin(a) {
     for (const v of yhteensopivuusVaroitukset(kaikkiMaarittelyt, instructions)) varoita(`yhteensopivuus: ${v}`);
     // public-välimuisti saa tarjota listan kenelle tahansa; sallitut() rajaa listan pyynnöittäin, joten yhdistelmä vuotaa.
     if (a.listaValimuisti?.cacheScope === "public" && (a.sallitut || tunnistus)) {
-      varoita(`listaValimuisti.cacheScope "public" yhdessä ${a.sallitut ? "sallitut-funktion" : "tunnistuksen"} kanssa: oikeuksien mukaan rajattu työkalulista voi päätyä jaettuun välimuistiin; käytä "private"`);
+      varoita(`listaValimuisti.cacheScope "public" yhdessä ${a.sallitut ? "sallitut-funktion" : "tunnistuksen"} kanssa: oikeuksien mukaan rajattu työkalulista voisi päätyä jaettuun välimuistiin; runko käyttää "private"`);
     }
   }
 
@@ -768,7 +776,8 @@ export function luoPalvelin(a) {
     ttlMs: Math.max(0, kokonais(a.listaValimuisti?.ttlMs, 300000)),
     // Oletus private: useimmat liittimet ovat salaisen polun tai kirjautumisen takana, eikä jaettu välimuisti saa
     // tarjota niiden listaa muille. Julkinen liitin (esim. /mcp ilman tunnistusta) voi antaa cacheScope: "public".
-    cacheScope: a.listaValimuisti?.cacheScope === "public" ? "public" : "private",
+    // 1.3.0: kun lista rajataan pyynnöittäin (sallitut tai tunnistus), public ei koskaan päde (lista voisi vuotaa).
+    cacheScope: a.listaValimuisti?.cacheScope === "public" && !a.sallitut && !tunnistus ? "public" : "private",
   };
 
   const SALLITUT = Symbol("sallitut");
@@ -815,6 +824,13 @@ export function luoPalvelin(a) {
     tuntemattomat.add(tulos);
     return tulos;
   };
+
+  /** Tunteeko runko nimen (tyokalut, kasittelijat) tai onko nimen haku liittimen callTool-funktiolla. */
+  function tunnettu(nimi) {
+    if (typeof nimi === "string" && uudet.has(nimi)) return true;
+    if (a.kasittelijat) return typeof nimi === "string" && Object.hasOwn(a.kasittelijat, nimi);
+    return !!a.callTool;
+  }
 
   async function kutsuUutta(t, args, ctx) {
     let tulos;
@@ -879,6 +895,9 @@ export function luoPalvelin(a) {
         return tuntematon(nimi);
       }
     }
+    // 1.3.0: rungon tunnistama tuntematon nimi ennen käyttörajaa, jotta vastaus on -32602 myös rajan täytyttyä
+    // (sama päättely kuin kutsuTyokalua: callTool-liittimessä nimen haku on liittimen vastuulla).
+    if (!tunnettu(nimi)) return tuntematon(nimi);
     if (a.rajat && !(await a.rajat(ctx, nimi))) {
       const uusi = typeof nimi === "string" ? uudet.get(nimi) : null;
       if (uusi) return virheTulos(uusi, RAJA_TEKSTI, "raja");
@@ -1020,7 +1039,10 @@ export function luoPalvelin(a) {
     return mcpKasittely(request, env, execCtx, null);
   }
 
-  /** auth: tunnistetun OAuth-pyynnön ctx.auth (Origin on tarkistettu jo tunnistusPyynto-funktiossa), muuten null. */
+  /**
+   * auth: tunnistetun OAuth-pyynnön ctx.auth, muuten null. OAuth-pyynnön Origin-käytäntö on tunnistusPyynto-funktiossa
+   * (vain tunnistus.originit, jos annettu; muuten Bearer-tunnus on suoja), joten tässä Originia ei tarkisteta uudelleen.
+   */
   async function mcpKasittely(request, env, execCtx, auth) {
     if (!auth && !originSallittu(request, originit)) {
       return json(virheIlmanId(-32600, "Forbidden origin"), 403);
@@ -1036,6 +1058,10 @@ export function luoPalvelin(a) {
       return json(rpcError(null, -32700, "Parse error"), 400);
     }
     const viestit = Array.isArray(body) ? body : [body];
+    if (auth) {
+      const puuttuva = puuttuvaScope(viestit, auth);
+      if (puuttuva) return haaste(403, "insufficient_scope", "Tunnuksella ei ole tämän työkalun vaatimaa oikeutta.", puuttuva);
+    }
     const versio = request.headers.get("MCP-Protocol-Version");
     const ip = request.headers.get("CF-Connecting-IP") ?? "tuntematon";
     // 2026-07-28: versio otsakkeessa tai _meta-kentässä (ei initialize-pyyntöä eikä vanhaa versiota).
@@ -1077,13 +1103,50 @@ export function luoPalvelin(a) {
     }, 200, { "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=3600" });
   }
 
-  const lainaus = (s) => String(s).replace(/[\\"]/g, "");
-  /** Bearer-haaste (RFC 6750 3, RFC 9728 5.1). Ilman tunnusta virhekoodia ei anneta (RFC 6750 3.1). */
-  function haaste(status, virhe, kuvaus) {
-    const osat = [`resource_metadata="${tunnistus.metatieto}"`, `scope="${tunnistus.scopet.join(" ")}"`];
-    if (virhe) osat.unshift(`error="${virhe}"`, `error_description="${lainaus(kuvaus)}"`);
-    const runko = virhe ? { error: virhe, error_description: kuvaus } : { error: "unauthorized", error_description: "Bearer token required" };
+  /**
+   * Otsakkeen error_description: RFC 6750 3 sallii vain merkit %x20-21 / %x23-5B / %x5D-7E, joten ä, ö ja å
+   * kirjoitetaan a, o ja a, ja muut merkit (myös lainausmerkki ja kenoviiva) jätetään pois. Rungossa (JSON) teksti on ennallaan.
+   */
+  const otsakkeeseen = (s) => String(s).replace(/[äåÄÅöÖ]/g, (c) => ({ ä: "a", å: "a", Ä: "A", Å: "A", ö: "o", Ö: "O" })[c]).replace(/[^\x20\x21\x23-\x5B\x5D-\x7E]/g, "");
+  /**
+   * Bearer-haaste (RFC 6750 3, RFC 9728 5.1). Ilman tunnusta virhekoodia ei anneta (RFC 6750 3.1). Kuvaukset ovat
+   * suomeksi; error-koodit (invalid_token, insufficient_scope) ovat protokollan arvoja. scope: haasteen scopet
+   * (oletus kaikki liittimen scopet).
+   */
+  function haaste(status, virhe, kuvaus, scope = tunnistus.scopet) {
+    const osat = [`resource_metadata="${tunnistus.metatieto}"`, `scope="${scope.join(" ")}"`];
+    if (virhe) osat.unshift(`error="${virhe}"`, `error_description="${otsakkeeseen(kuvaus)}"`);
+    const runko = virhe
+      ? { error: virhe, error_description: kuvaus }
+      : { error: "unauthorized", error_description: "Kirjautuminen vaaditaan: Bearer-tunnus puuttuu." };
     return json(runko, status, { "WWW-Authenticate": `Bearer ${osat.join(", ")}` });
+  }
+
+  /**
+   * 1.3.0 (MCP 2025-11-25 Authorization, Scope Challenge Handling; RFC 6750 3.1 insufficient_scope): OAuth-pyynnön
+   * tools/call tunnetulle työkalulle, jonka oikeutta tunnuksen scope ei anna, saa 403-haasteen. Haasteen scope on
+   * tunnuksen nykyiset liittimen scopet ja puuttuva scope, jotta asiakas voi pyytää lisäoikeuden menettämättä
+   * nykyisiä. Päätös (O13.1, tunnus 39): OAuth-polulla työkalun olemassaolo ja vaadittu scope saa näkyä, koska
+   * työkalut ja scopet ovat samat kaikille (scopes_supported on julkinen metatieto). Jos liittimellä ei ole scopea
+   * tälle oikeudelle, lisäoikeutta ei voi pyytää, ja kutsu vastaa kuten tuntematon (-32602). Liittimen
+   * sallitut(ctx)-rajaus (käyttäjäkohtainen) piilottaa kielletyn työkalun kuten ennen, kun scope riittää; salainen
+   * polku aina. Tarkistus tehdään ennen 2026-07-28:n otsaketarkistuksia (virheellinen pyyntö saa silloin 403:n, ei 400:aa).
+   * Palauttaa haasteen scope-listan tai null.
+   */
+  function puuttuvaScope(viestit, auth) {
+    const nykyiset = tunnistus.scopet.filter((s) => auth.scope.includes(s));
+    const oikeudet = oikeudetScopesta(nykyiset, tunnistus.scopet);
+    const puuttuvat = new Set();
+    for (const m of viestit) {
+      if (!onOlio(m) || m.method !== "tools/call" || !onOlio(m.params)) continue;
+      const nimi = m.params.name;
+      if (typeof nimi !== "string" || (!uudet.has(nimi) && !vanhatMaarittelyt.has(nimi))) continue;
+      const oikeus = uudet.get(nimi)?.oikeus ?? "kirjoitus";
+      if (oikeudet.includes(oikeus)) continue;
+      for (const s of tunnistus.scopet) if (s.slice(s.lastIndexOf(".") + 1) === oikeus) puuttuvat.add(s);
+    }
+    if (!puuttuvat.size) return null;
+    return tunnistus.scopet.filter((s) => nykyiset.includes(s) || puuttuvat.has(s));
   }
 
   /**
@@ -1091,6 +1154,13 @@ export function luoPalvelin(a) {
    * tarkista(token, env), audience, voimassaolo ja vähintään yksi liittimen scope. Tunnusta ei lokiteta eikä
    * anneta liittimelle (ctx.auth ilman tunnusta), joten sitä ei voi välittää eteenpäin (token passthrough).
    */
+  //
+  // Origin-päätös (1.3.0, tunnus 39; jatkaa 1.2.0:n linjaa, yhteensopivuusselvitys 22.11.2026): kun tunnistus.originit
+  // puuttuu, OAuth-polku ei rajaa Originia. Peruste: MCP:n Origin-vaatimus torjuu DNS rebinding -hyökkäyksen, joka
+  // nojaa selaimen automaattisesti liittämään tunnistukseen. Bearer-tunnus ei ole sellainen: selain ei liitä sitä itse,
+  // vieras sivu ei tiedä sitä, ja Authorization-otsake vaatii CORS-esikyselyn, jota tämä polku ei hyväksy (ei
+  // Access-Control-Allow-Origin-otsaketta). Tunnukseton pyyntö saa vain 401-haasteen. Claude.ai-rajaus estäisi muut
+  // asiakkaat (ChatGPT, Copilot Studio), jos ne lähettävät Originin. Liitin voi rajata Originin tunnistus.originit-listalla.
   async function tunnistusPyynto(request, env, execCtx) {
     if (tunnistus.originit && !originSallittu(request, tunnistus.originit)) {
       return json(virheIlmanId(-32600, "Forbidden origin"), 403);
@@ -1099,25 +1169,27 @@ export function luoPalvelin(a) {
     if (otsake === null) return haaste(401);
     // Sama muoto kuin kirjaston parseBearerToken (tunnus muotoa käyttäjä:grant:salaisuus, joten kaksoispiste sallitaan).
     const m = /^Bearer[\t ]+([^\s,]+)$/i.exec(otsake);
-    if (!m || m[1].length > 4096) return haaste(401, "invalid_token", "Malformed Authorization header");
+    if (!m || m[1].length > 4096) return haaste(401, "invalid_token", "Authorization-otsake on virheellinen.");
+    // 1.3.0: muu kuin POST saa 405 ennen tarkistusta, jottei tunnistusta kuormiteta pyynnöillä, joita polku ei palvele.
+    if (request.method !== "POST") return teksti("Pyyntötapa ei ole sallittu (Method Not Allowed).", 405, { Allow: "POST" });
     let tulos;
     try {
       tulos = await tunnistus.tarkista(m[1], env ?? {});
     } catch (e) {
       // Vain virheen tyyppi lokiin: ei tunnusta eikä tarkistuksen sisäistä tekstiä.
       console.error("tunnistus: tarkistus epäonnistui", e?.name ?? "virhe");
-      return json({ error: "temporarily_unavailable", error_description: "Token validation unavailable" }, 503, { "Retry-After": "30" });
+      return json({ error: "temporarily_unavailable", error_description: "Tunnuksen tarkistus ei ole nyt käytettävissä. Yritä hetken päästä uudelleen." }, 503, { "Retry-After": "30" });
     }
-    if (!onOlio(tulos)) return haaste(401, "invalid_token", "Invalid or expired token");
+    if (!onOlio(tulos)) return haaste(401, "invalid_token", "Tunnus on virheellinen tai vanhentunut.");
     const aud = Array.isArray(tulos.aud) ? tulos.aud : [tulos.aud];
-    if (!aud.includes(tunnistus.resurssi)) return haaste(401, "invalid_token", "Token audience does not match this resource");
+    if (!aud.includes(tunnistus.resurssi)) return haaste(401, "invalid_token", "Tunnusta ei ole myönnetty tälle liittimelle (audience).");
     if (typeof tulos.exp !== "number" || !Number.isFinite(tulos.exp) || tulos.exp * 1000 <= Date.now()) {
-      return haaste(401, "invalid_token", "Invalid or expired token");
+      return haaste(401, "invalid_token", "Tunnus on virheellinen tai vanhentunut.");
     }
     const scope = scopeListaksi(tulos.scope);
-    if (scope === null) return haaste(401, "invalid_token", "Invalid token scope");
-    if (tulos.sub !== undefined && tulos.sub !== null && typeof tulos.sub !== "string") return haaste(401, "invalid_token", "Invalid token subject");
-    if (!scope.some((s) => tunnistus.scopet.includes(s))) return haaste(403, "insufficient_scope", "Token has no scope for this resource");
+    if (scope === null) return haaste(401, "invalid_token", "Tunnuksen scope on virheellinen.");
+    if (tulos.sub !== undefined && tulos.sub !== null && typeof tulos.sub !== "string") return haaste(401, "invalid_token", "Tunnuksen käyttäjätunniste (sub) on virheellinen.");
+    if (!scope.some((s) => tunnistus.scopet.includes(s))) return haaste(403, "insufficient_scope", "Tunnuksella ei ole oikeutta tähän liittimeen.");
     const auth = Object.freeze({ sub: tulos.sub ?? null, props: tulos.props ?? null, scope: Object.freeze(scope) });
     return mcpKasittely(request, env, execCtx, auth);
   }
