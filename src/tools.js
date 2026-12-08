@@ -1,5 +1,6 @@
 // MCP-työkalut: määrittelyt ja toteutukset.
 
+import { rajattuLuettelo } from "./luettelo.js";
 import { BudgetError, HttpError, NaytettavaVirhe, newBudget } from "./http.js";
 import { tyokalu, LAHDE_SKEEMA, NaytettavaVirhe as RunkoVirhe } from "./mcp-runko.js";
 import {
@@ -1489,7 +1490,7 @@ async function resolveCompany(args, budget) {
   const pick = exact.length === 1 ? exact : list;
   if (pick.length === 1) return { id: pick[0].businessId?.value, name: currentName(pick[0]) };
   if (!pick.length) throw new UserError(`Nimellä "${q}" ei löytynyt toimivaa yritystä YTJ:stä. Anna Y-tunnus.`);
-  throw new UserError(`Nimellä "${q}" löytyi useita yrityksiä. Anna Y-tunnus:\n${pick.slice(0, 15).map((c) => `- ${c.businessId?.value} ${currentName(c)}`).join("\n")}`);
+  throw new UserError(rajattuLuettelo(`Nimellä "${q}" löytyi useita yrityksiä. Anna Y-tunnus:`, pick.slice(0, 15).map((c) => `${c.businessId?.value} ${currentName(c)}`), "Anna Y-tunnus."));
 }
 
 // Etumerkit vaihtelevat ilmoittajittain ja jopa saman yhtiön vuosien välillä (havaittu otoksesta),
@@ -1786,7 +1787,7 @@ async function tilastonRakenneData(args) {
       ...arvoYhteenveto(v, args.hakusana ? String(args.hakusana) : null, !!pick),
     });
   }
-  if (!muuttujat.length) throw new UserError(`Muuttujaa "${args.muuttuja}" ei ole. Muuttujat: ${meta.variables.map((v) => `${v.code} (${v.text})`).join(", ")}.`);
+  if (!muuttujat.length) throw new UserError(rajattuLuettelo(`Muuttujaa "${args.muuttuja}" ei ole. Muuttujat:`, meta.variables.map((v) => `${v.code} (${v.text})`), "Koko luettelo: tilaston_rakenne.", { rivit: false }));
   return {
     taulukko: `${id.area}/${id.table}`,
     otsikko: meta.title,
@@ -1901,7 +1902,7 @@ async function haeJulkisiaPalvelujaData(args) {
   const budget = newBudget(15);
   const area = await resolvePtvArea(args.alue, budget);
   if (!area) throw new UserError(`Aluetta "${args.alue}" ei löytynyt. Anna kunta tai hyvinvointialue, esim. "Kymenlaakson hyvinvointialue".`);
-  if (area.ambiguous) throw new UserError(`"${args.alue}" vastaa useaa aluetta: ${area.ambiguous.join(", ")}.`);
+  if (area.ambiguous) throw new UserError(rajattuLuettelo(`"${args.alue}" vastaa useaa aluetta:`, area.ambiguous, "Tarkenna alueen nimeä.", { rivit: false }));
   let list = await servicesInArea(area, { wholeCountry: args.koko_maa === true, budget });
   const q = String(args.hakusana ?? "").trim().toLowerCase();
   if (q) list = list.filter((x) => String(x.name ?? "").toLowerCase().includes(q));
@@ -2095,7 +2096,7 @@ async function kaupparekisteriIlmoituksetData(args) {
   if (args.asia) {
     topic = resolveTopic(args.asia);
     if (!topic) throw new UserError(`Asiaa "${args.asia}" ei tunnistettu. Esimerkkejä: uudet yritykset, konkurssi, selvitystila, saneeraus, purkautuminen, poistouhka, hallitus, toimitusjohtaja, toiminimi, kotipaikka, tilinpäätös, sulautuminen, tai rekisterimerkinnän koodi (esim. KONALK).`);
-    if (topic.ambiguous) throw new UserError(`Asia "${args.asia}" sopii useaan rekisterimerkintään. Valitse koodi:\n${topic.ambiguous.map(([c, d]) => `- ${c} ${d}`).join("\n")}`);
+    if (topic.ambiguous) throw new UserError(rajattuLuettelo(`Asia "${args.asia}" sopii useaan rekisterimerkintään. Valitse koodi:`, topic.ambiguous.map(([c, d]) => `${c} ${d}`), "Tarkenna asiaa tai anna koodi."));
   }
   let ntype = null;
   if (args.ilmoitustyyppi) {
@@ -2655,7 +2656,7 @@ const KELA_NOTES = [
 async function kelaArea(input, budget) {
   const area = await kela.resolveArea(input ?? "", budget);
   if (!area) throw new UserError(`Aluetta "${input}" ei löytynyt Kelan aineistosta. Anna kunnan nimi tai numero, hyvinvointialue tai "koko maa".`);
-  if (area.ambiguous) throw new UserError(`Useita osumia, tarkenna: ${area.ambiguous.join(", ")}.`);
+  if (area.ambiguous) throw new UserError(rajattuLuettelo("Useita osumia, tarkenna:", area.ambiguous, "Tarkenna alueen nimeä.", { rivit: false }));
   return area;
 }
 
@@ -2676,8 +2677,8 @@ async function kelaEtuudetData(args) {
     const q = String(args.etuus).trim().toLowerCase();
     const exact = names.find((n) => n.toLowerCase() === q);
     const hits = exact ? [exact] : names.filter((n) => n.toLowerCase().includes(q));
-    if (!hits.length) throw new UserError(`Etuutta "${args.etuus}" ei löytynyt. Etuudet: ${names.join(", ")}.`);
-    if (hits.length > 1) throw new UserError(`Useita etuuksia, tarkenna: ${hits.join(", ")}.`);
+    if (!hits.length) throw new UserError(rajattuLuettelo(`Etuutta "${args.etuus}" ei löytynyt. Etuudet:`, names, "Käytä etuus-arvona yhtä luettelon nimeä tai sen osaa.", { rivit: false }));
+    if (hits.length > 1) throw new UserError(rajattuLuettelo("Useita etuuksia, tarkenna:", hits, "Tarkenna etuuden nimeä.", { rivit: false }));
     const to = args.kuukausi ? kela.parseYm(args.kuukausi) : latest;
     if (!to) throw new UserError("Anna kuukausi muodossa VVVV-KK.");
     const from = args.alkaen ? kela.parseYm(args.alkaen) : kela.addMonths(to, -12);
@@ -2993,7 +2994,7 @@ async function epResolve(input, kieli, budget) {
   if (!r) throw new UserError(`Perustetta "${q}" ei löytynyt ammatillisista tutkinnoista (perus-, ammatti- ja erikoisammattitutkinnot). Hae ensin hae_tutkintoja-työkalulla.`);
   if (r.ehdokkaat) {
     throw new UserError(
-      `Useita tutkintoja, tarkenna tutkinnon nimellä tai diaarinumerolla:\n${r.ehdokkaat.map((p) => `- ${epName(p, kieli)} (${epType(p)}), ${p.diaarinumero}`).join("\n")}`,
+      rajattuLuettelo("Useita tutkintoja, tarkenna tutkinnon nimellä tai diaarinumerolla:", r.ehdokkaat.map((p) => `${epName(p, kieli)} (${epType(p)}), ${p.diaarinumero}`), "Tarkenna nimellä tai diaarinumerolla."),
     );
   }
   if (!ep.TYPES[r.peruste.koulutustyyppi]) throw new UserError("Peruste ei ole ammatillinen tutkinto. Liitin kattaa vain ammatilliset perus-, ammatti- ja erikoisammattitutkinnot.");
@@ -3050,7 +3051,7 @@ async function tutkinnonPerusteData(args) {
     const tree = ep.treeText(st, { kieli, osaamisala: args.osaamisala });
     if (args.osaamisala && !tree.matched) {
       const all = ep.osaamisalatOf(st, kieli);
-      throw new UserError(`Osaamisalaa "${args.osaamisala}" ei löytynyt. Perusteen osaamisalat: ${all.map((o) => `${o.nimi}${o.koodi ? ` (${o.koodi})` : ""}`).join(", ") || "ei osaamisaloja"}.`);
+      throw new UserError(all.length ? rajattuLuettelo(`Osaamisalaa "${args.osaamisala}" ei löytynyt. Perusteen osaamisalat:`, all.map((o) => `${o.nimi}${o.koodi ? ` (${o.koodi})` : ""}`), "Anna osaamisala nimellä tai koodilla.", { rivit: false }) : `Osaamisalaa "${args.osaamisala}" ei löytynyt. Perusteen osaamisalat: ei osaamisaloja.`);
     }
     muodostuminen = {
       yksikko: ep.unitOf(st),
@@ -3260,6 +3261,7 @@ async function tutkinnonOsaaminenData(args) {
   const osat = ep.osatOf(st, kieli);
   const words = ep.searchWords(args.hakusana);
   const q = String(args.tutkinnon_osa ?? "").trim();
+  if (q.length > 200) throw new UserError("Tutkinnon osan nimi on liian pitkä (enintään 200 merkkiä).");
   if (!q) return osaLuettelo(p, st, osat, kieli, words);
 
   const f = q.toLowerCase().replace(/\s+/g, " ");
@@ -3275,9 +3277,9 @@ async function tutkinnonOsaaminenData(args) {
   }
   if (!hits.length) hits = osat.filter((o) => o.nimi.toLowerCase().includes(f) || o.nimiFi.toLowerCase().includes(f));
   if (!hits.length) {
-    throw new UserError(`Tutkinnon osaa "${q}" ei löytynyt perusteesta ${p.diaarinumero}. Tutkinnon osat:\n${osat.map((o) => `- ${o.nimi}`).join("\n")}`);
+    throw new UserError(rajattuLuettelo(`Tutkinnon osaa "${q}" ei löytynyt perusteesta ${p.diaarinumero}. Tutkinnon osat:`, osat.map((o) => o.nimi), "Koko luettelo: tutkinnon_osaaminen ilman tutkinnon_osa-arvoa."));
   }
-  if (hits.length > 1) throw new UserError(`Useita tutkinnon osia, tarkenna:\n${hits.map((o) => `- ${o.nimi}`).join("\n")}`);
+  if (hits.length > 1) throw new UserError(rajattuLuettelo("Useita tutkinnon osia, tarkenna:", hits.map((o) => o.nimi), "Tarkenna hakua osan nimellä."));
   const osa = hits[0];
   if (!osa.osaId) throw new HttpError("Tutkinnon osan tunnistetta ei löytynyt perusteesta", 0);
   const o = await ep.tutkinnonOsa(p.id, osa.osaId, budget);
@@ -3395,7 +3397,7 @@ async function avoimetTyopaikatData(args) {
     const o = tyonv.resolveOccupation(q, occVar);
     if (o.many) {
       throw new UserError(
-        `Ammatti "${q}" vastaa useaa ammattiryhmää. Valitse koodi:\n${o.many.map((x) => `- ${x.code} ${x.name}`).join("\n")}`,
+        rajattuLuettelo(`Ammatti "${q}" vastaa useaa ammattiryhmää. Valitse koodi:`, o.many.map((x) => `${x.code} ${x.name}`), "Anna AML 2010 -koodi."),
       );
     }
     if (o.error) {
