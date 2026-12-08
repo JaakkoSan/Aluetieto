@@ -4,6 +4,7 @@ import { luoPalvelin } from "../src/mcp-runko.js";
 import pkg from "../package.json" with { type: "json" };
 import { cellText, resolveOccupation } from "../src/tyonv.js";
 import * as kal from "../src/kalenteri.js";
+import { DB as FAKE_DB } from "./fake-d1.mjs";
 
 // MML_API_KEY ympäristömuuttujana testaa geokoodauksen oikeaa rajapintaa vasten.
 const ENV = process.env.MML_API_KEY ? { MML_API_KEY: process.env.MML_API_KEY } : {};
@@ -278,21 +279,37 @@ for (const [name, args, pred, maxFetch] of cases) {
 {
   const varoitukset = [];
   const testi = luoPalvelin({ ...ASETUKSET, tarkistaTulokset: true, varoita: (v) => varoitukset.push(v) });
-  const kutsu = async (name, args) => {
+  const kutsu = async (name, args, env = ENV) => {
     const req = new Request("https://example.test/mcp", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }),
     });
-    return (await (await testi.fetch(req, ENV)).json()).result;
+    return (await (await testi.fetch(req, env)).json()).result;
   };
   const lista = (await rpc("tools/list", {})).result.tools;
   const rakenteiset = lista.filter((t) => t.outputSchema).map((t) => t.name).sort();
-  check(
-    JSON.stringify(rakenteiset) ===
-      '["alueen_vaesto","aluetarkistus","etsi_toimiala","hae_julkisia_palveluja","hae_tilastoja","hae_yrityksia","hintaindeksi","indeksitarkistus","korot","koululomat","tilasto","tulevat_paivat","yrityksen_tiedot"]',
-    `rakenteinen: outputSchema 13 työkalulla (${rakenteiset.join(", ")})`,
-  );
+  const ODOTETUT_RAKENTEISET = [
+    "alueen_vaesto",
+    "aluetarkistus",
+    "etsi_toimiala",
+    "hae_julkisia_palveluja",
+    "hae_tilastoja",
+    "hae_yrityksia",
+    "hintaindeksi",
+    "indeksitarkistus",
+    "korot",
+    "koululomat",
+    "tilasto",
+    "tulevat_paivat",
+    "yrityksen_tiedot",
+    "toimipaikat_maakunnittain",
+    "sote_indikaattorit",
+    "sote_tilasto",
+    "yhteisoverot",
+    "tilaston_rakenne"
+  ].sort();
+  check(JSON.stringify(rakenteiset) === JSON.stringify(ODOTETUT_RAKENTEISET), `rakenteinen: outputSchema ${ODOTETUT_RAKENTEISET.length} työkalulla (${rakenteiset.join(", ")})`);
   check(!varoitukset.length, `rakenteinen: ei testitilan varoituksia${varoitukset.length ? ` (${varoitukset.join("; ")})` : ""}`);
   const e = await kutsu("etsi_toimiala", { hakusana: "962" });
   check(!e.isError && e.structuredContent.osumat.some((o) => o.koodi === "96220" && o.taso === 5) && e.content[0].text.includes("96220 Kauneudenhoitopalvelut"), "rakenteinen: etsi_toimiala osumat ja teksti");
@@ -400,6 +417,33 @@ for (const [name, args, pred, maxFetch] of cases) {
   check(!kl.isError && kls.tila === "loytyi" && kls.kunta === "Kotka" && kls.loma_ajat.syysloma.alkaa === "2026-10-19", "rakenteinen: koululomat");
   const kl0 = await kutsu("koululomat", { kunta: "Helsinki" });
   check(!kl0.isError && kl0.structuredContent.tila === "kunta_ei_taulukossa" && kl0.structuredContent.loma_ajat === null, "rakenteinen: koululomat kunta ei taulukossa");
+
+  // Erä 1 (v1.19.0): toimipaikat_maakunnittain, sote_indikaattorit, sote_tilasto, yhteisoverot, tilaston_rakenne.
+  const tm = await kutsu("toimipaikat_maakunnittain", { toimiala: "96", maakunta: "Kymenlaakso" });
+  const tms = tm.structuredContent;
+  check(!tm.isError && tms.tila === "loytyi" && tms.toimialat[0].koodi.endsWith("96") && tms.toimialat[0].alueet.some((a) => a.nimi.includes("Kymenlaakso") && typeof a.toimipaikat === "number") && tm.content[0].text.includes(`Yritysten toimipaikat ${tms.vuosi}`) && tms.lahde.nimi.includes("Tilastokeskus"), "rakenteinen: toimipaikat_maakunnittain");
+  const DBENV = { DB: FAKE_DB };
+  const si = await kutsu("sote_indikaattorit", {}, DBENV);
+  const sis = si.structuredContent;
+  check(!si.isError && sis.tila === "loytyi" && sis.yhteensa === 3 && sis.indikaattorit[1].lataus === "kesken" && sis.indikaattorit[1].puuttuvat_vuodet.length === 2 && si.content[0].text.includes("2 Alkoholikuolemat | Tilastokeskus |  | vuodet ?–? | päivitetty – (lataus kesken, puuttuu vuodet 2019, 2020)"), "rakenteinen: sote_indikaattorit");
+  const si0 = await kutsu("sote_indikaattorit", { hakusana: "alkoholi" }, DBENV);
+  check(!si0.isError && si0.structuredContent.yhteensa === 2 && si0.structuredContent.hakusana === "alkoholi", "rakenteinen: sote_indikaattorit hakusana");
+  const st = await kutsu("sote_tilasto", { indikaattori: "1", alueet: ["Kotka", "Olematon"] }, DBENV);
+  const sts = st.structuredContent;
+  check(!st.isError && sts.tila === "loytyi" && sts.vuodet.join() === "2021,2022" && sts.alueet.length === 2 && sts.alueet[0].luokka === "kunta" && sts.alueet[0].arvot[0].absoluuttinen === 1200 && sts.puuttuvat_alueet[0] === "Olematon" && st.content[0].text.replace(/\u00a0/g, " ").includes("Kotka (kunta) | 7,12 (1 200) | 7,50"), "rakenteinen: sote_tilasto arvot, koko maa ja puuttuva alue");
+  const st2 = await kutsu("sote_tilasto", { indikaattori: "alkoholi", alueet: ["Kotka"] }, DBENV);
+  check(!st2.isError && st2.structuredContent.tila === "useita_osumia" && st2.structuredContent.ehdokkaat.length === 2 && st2.content[0].text.startsWith("Useita osumia"), "rakenteinen: sote_tilasto useita osumia");
+  const yv = await kutsu("yhteisoverot", { kunta: "Kotka", jarjestys: "tulo", sivu: 2 }, DBENV);
+  const yvs = yv.structuredContent;
+  check(!yv.isError && yvs.tila === "loytyi" && yvs.sivu === 2 && yvs.sivuja === 2 && yvs.seuraava === null && yvs.kunta_rajaus === true && yvs.yhteisot.length === 5 && yvs.yhteisot[0].sija === 26 && yv.content[0].text.includes("26. "), "rakenteinen: yhteisoverot sivutus ja kunta");
+  const yv1 = await kutsu("yhteisoverot", {}, DBENV);
+  check(!yv1.isError && yv1.structuredContent.yhteisoja === 61 && yv1.structuredContent.seuraava === 2 && yv1.structuredContent.yhteisot.length === 25 && yv1.content[0].text.includes("Lisää: sivu 2."), "rakenteinen: yhteisoverot koko maa");
+  const tr = await kutsu("tilaston_rakenne", { taulukko: "vaerak/11rc" });
+  const trs = tr.structuredContent;
+  const ika = trs?.muuttujat.find((v) => v.koodi === "ikaryhma_10_20180101");
+  check(!tr.isError && trs.taulukko === "vaerak/11rc" && ika.nimi === "Ikä" && ika.arvot.some((a) => a.koodi === "85-") && trs.lahde.linkki.endsWith("vaerak/11rc.px"), "rakenteinen: tilaston_rakenne");
+  const tr2 = await kutsu("tilaston_rakenne", { taulukko: "vaerak/11rc", muuttuja: "Ikä", hakusana: "85" });
+  check(!tr2.isError && tr2.structuredContent.muuttujat.length === 1 && tr2.structuredContent.muuttujat[0].naytto === "kaikki" && tr2.structuredContent.muuttujat[0].arvoja === tr2.structuredContent.muuttujat[0].arvot.length, "rakenteinen: tilaston_rakenne muuttuja ja hakusana");
 }
 
 // Salainen polku: kun MCP_PATH_SECRET on asetettu, vain /mcp/<salaisuus> vastaa (sama kuin ennen runkoa).
