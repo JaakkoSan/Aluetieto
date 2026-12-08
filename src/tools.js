@@ -3249,6 +3249,20 @@ function rajaaOsiot(osiot) {
 
 const htmlText = (obj, kieli) => ep.htmlText(ep.L(obj, kieli));
 
+/** Virheviesti, jossa on luettelo: runko rajaa virheviestin 500 merkkiin (1.2.1), joten luettelo katkaistaan rivin rajalta ja loppuun tulee ohje. */
+function rajattuLuettelo(otsikko, nimet, ohje) {
+  const loppu = (n) => `\n… (${n}/${nimet.length} näytetty) ${ohje}`;
+  let teksti = otsikko;
+  let n = 0;
+  for (const nimi of nimet) {
+    const rivi = `\n- ${nimi}`;
+    if ((teksti + rivi + loppu(n + 1)).length > 480) break;
+    teksti += rivi;
+    n++;
+  }
+  return n === nimet.length ? teksti : teksti + loppu(n);
+}
+
 async function tutkinnonOsaaminenData(args) {
   if (String(args.hakusana ?? "").length > 200) throw new UserError("Hakusana on liian pitkä (enintään 200 merkkiä).");
   const budget = newBudget(7);
@@ -3275,9 +3289,9 @@ async function tutkinnonOsaaminenData(args) {
   }
   if (!hits.length) hits = osat.filter((o) => o.nimi.toLowerCase().includes(f) || o.nimiFi.toLowerCase().includes(f));
   if (!hits.length) {
-    throw new UserError(`Tutkinnon osaa "${q}" ei löytynyt perusteesta ${p.diaarinumero}. Tutkinnon osat:\n${osat.map((o) => `- ${o.nimi}`).join("\n")}`);
+    throw new UserError(rajattuLuettelo(`Tutkinnon osaa "${q}" ei löytynyt perusteesta ${p.diaarinumero}. Tutkinnon osat:`, osat.map((o) => o.nimi), "Koko luettelo: tutkinnon_osaaminen ilman tutkinnon_osa-arvoa."));
   }
-  if (hits.length > 1) throw new UserError(`Useita tutkinnon osia, tarkenna:\n${hits.map((o) => `- ${o.nimi}`).join("\n")}`);
+  if (hits.length > 1) throw new UserError(rajattuLuettelo("Useita tutkinnon osia, tarkenna:", hits.map((o) => o.nimi), "Tarkenna hakua osan nimellä."));
   const osa = hits[0];
   if (!osa.osaId) throw new HttpError("Tutkinnon osan tunnistetta ei löytynyt perusteesta", 0);
   const o = await ep.tutkinnonOsa(p.id, osa.osaId, budget);

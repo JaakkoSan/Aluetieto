@@ -4,7 +4,7 @@
 // mcp-runko.js:ssä (kopio yhteisestä rungosta, ei muokata tässä repossa). Työkalut: rungon tyokalu()-apurilla tehdyt (TYOKALUT); vanhat määrittelyt (TOOLS +
 // callTool) ovat tyhjiä, koska kaikki työkalut ovat rakenteisia.
 
-import { TOOLS, TYOKALUT, callTool } from "./tools.js";
+import { TOOLS, TYOKALUT } from "./tools.js";
 import { refreshStep } from "./sotkanet.js";
 import { veroStep } from "./yritystalous.js";
 import { HttpError, NaytettavaVirhe } from "./http.js";
@@ -41,7 +41,7 @@ export const ASETUKSET = {
   serverInfo: SERVER_INFO,
   instructions: INSTRUCTIONS,
   tools: TOOLS,
-  callTool: (nimi, args, env) => callTool(nimi, args, env),
+  // Ei vanhaa callTool-polkua: kaikki työkalut ovat `tyokalut`-listassa, joten runko vastaa tuntemattomaan työkaluun -32602:lla (runko 1.2.1).
   tyokalut: TYOKALUT,
   // Julkinen /mcp (avoin data). Jos MCP_PATH_SECRET on asetettu, vain /mcp/<salaisuus> vastaa (ks. lisareitit).
   polku: { julkinen: true },
