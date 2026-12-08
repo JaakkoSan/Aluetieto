@@ -1,4 +1,4 @@
-// mcp-runko 1.3.0 sha256:f47179802c101e88ee3c3a6006503416d1886a5f6050383f0d0f0fc9a1a32a0f. Älä muokkaa tässä repossa: tämä on kopio yhteisestä rungosta (MIT).
+// mcp-runko 1.3.1 sha256:ce5e101c8e5058efebafd6409d19e893e060ea0532ba08b01411691960914457. Älä muokkaa tässä repossa: tämä on kopio yhteisestä rungosta (MIT).
 // mcp-runko: MCP-liitinten yhteinen runko (Streamable HTTP, tilaton, JSON-vastaukset) Cloudflare Workerissa.
 // MIT-lisenssi. Ei riippuvuuksia. Toimii Workerissa ja Node 22:ssa (Web Crypto, Request, Response).
 //
@@ -11,6 +11,7 @@
 // skeematarkistin (testitila ja valinnainen syötteen tarkistus), yhteensopivuusvaroitukset sekä protokolla
 // 2026-07-28 (tilaton, ei initializea; server/discover, _meta, resultType, ttlMs ja cacheScope, Mcp-Method-
 // ja Mcp-Name-otsakkeet, x-mcp-header) vanhojen versioiden rinnalla (dual-era).
+// 1.3.1: sisäiset tunnisteet poistettu kommenteista, ei toiminnallista muutosta.
 // 1.3.0: OAuth-virhekuvaukset suomeksi (otsakkeessa ASCII), 403 insufficient_scope tunnetulle työkalulle, jonka scope
 // puuttuu (MCP 2025-11-25 Scope Challenge), tuntematon työkalu -32602 myös käyttörajan täytyttyä, tunnistus.resurssi ei
 // saa olla salaisen polun alla (/mcp/...), cacheScope private aina kun lista rajataan, ja OAuth-polun Origin-päätös kirjattu.
@@ -29,7 +30,7 @@
 // MCP Inspector: selaimesta suoraan tehty yhteys saa 403 (vieras Origin). Käytä Inspectorin proxy-tilaa
 // (palvelinpuolen yhteys ilman Originia); localhostia ei lisätä tuotannon sallittuihin.
 
-export const RUNKO_VERSIO = "1.3.0";
+export const RUNKO_VERSIO = "1.3.1";
 
 // Initialize-kättelyllä neuvoteltavat (vanhat, "legacy") protokollaversiot, uusin ensin. Jos asiakas pyytää muuta,
 // vastataan uusimmalla (Lifecycle, Version Negotiation).
@@ -1126,7 +1127,7 @@ export function luoPalvelin(a) {
    * 1.3.0 (MCP 2025-11-25 Authorization, Scope Challenge Handling; RFC 6750 3.1 insufficient_scope): OAuth-pyynnön
    * tools/call tunnetulle työkalulle, jonka oikeutta tunnuksen scope ei anna, saa 403-haasteen. Haasteen scope on
    * tunnuksen nykyiset liittimen scopet ja puuttuva scope, jotta asiakas voi pyytää lisäoikeuden menettämättä
-   * nykyisiä. Päätös (O13.1, tunnus 39): OAuth-polulla työkalun olemassaolo ja vaadittu scope saa näkyä, koska
+   * nykyisiä. Päätös: OAuth-polulla työkalun olemassaolo ja vaadittu scope saa näkyä, koska
    * työkalut ja scopet ovat samat kaikille (scopes_supported on julkinen metatieto). Jos liittimellä ei ole scopea
    * tälle oikeudelle, lisäoikeutta ei voi pyytää, ja kutsu vastaa kuten tuntematon (-32602). Liittimen
    * sallitut(ctx)-rajaus (käyttäjäkohtainen) piilottaa kielletyn työkalun kuten ennen, kun scope riittää; salainen
@@ -1155,7 +1156,7 @@ export function luoPalvelin(a) {
    * anneta liittimelle (ctx.auth ilman tunnusta), joten sitä ei voi välittää eteenpäin (token passthrough).
    */
   //
-  // Origin-päätös (1.3.0, tunnus 39; jatkaa 1.2.0:n linjaa, yhteensopivuusselvitys 22.11.2026): kun tunnistus.originit
+  // Origin-päätös (1.3.0; jatkaa 1.2.0:n linjaa): kun tunnistus.originit
   // puuttuu, OAuth-polku ei rajaa Originia. Peruste: MCP:n Origin-vaatimus torjuu DNS rebinding -hyökkäyksen, joka
   // nojaa selaimen automaattisesti liittämään tunnistukseen. Bearer-tunnus ei ole sellainen: selain ei liitä sitä itse,
   // vieras sivu ei tiedä sitä, ja Authorization-otsake vaatii CORS-esikyselyn, jota tämä polku ei hyväksy (ei
