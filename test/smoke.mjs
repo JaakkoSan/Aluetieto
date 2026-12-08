@@ -4,6 +4,8 @@ import { luoPalvelin } from "../src/mcp-runko.js";
 import pkg from "../package.json" with { type: "json" };
 import { cellText, resolveOccupation } from "../src/tyonv.js";
 import * as kal from "../src/kalenteri.js";
+import { DB as FAKE_DB } from "./fake-d1.mjs";
+import { asennaVerkkovaletta } from "./fake-fetch.mjs";
 
 // MML_API_KEY ympäristömuuttujana testaa geokoodauksen oikeaa rajapintaa vasten.
 const ENV = process.env.MML_API_KEY ? { MML_API_KEY: process.env.MML_API_KEY } : {};
@@ -278,21 +280,49 @@ for (const [name, args, pred, maxFetch] of cases) {
 {
   const varoitukset = [];
   const testi = luoPalvelin({ ...ASETUKSET, tarkistaTulokset: true, varoita: (v) => varoitukset.push(v) });
-  const kutsu = async (name, args) => {
+  const kutsu = async (name, args, env = ENV) => {
     const req = new Request("https://example.test/mcp", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }),
     });
-    return (await (await testi.fetch(req, ENV)).json()).result;
+    return (await (await testi.fetch(req, env)).json()).result;
   };
   const lista = (await rpc("tools/list", {})).result.tools;
   const rakenteiset = lista.filter((t) => t.outputSchema).map((t) => t.name).sort();
-  check(
-    JSON.stringify(rakenteiset) ===
-      '["alueen_vaesto","aluetarkistus","etsi_toimiala","hae_julkisia_palveluja","hae_tilastoja","hae_yrityksia","hintaindeksi","indeksitarkistus","korot","koululomat","tilasto","tulevat_paivat","yrityksen_tiedot"]',
-    `rakenteinen: outputSchema 13 työkalulla (${rakenteiset.join(", ")})`,
-  );
+  const ODOTETUT_RAKENTEISET = [
+    "alueen_vaesto",
+    "aluetarkistus",
+    "avoimet_tyopaikat",
+    "etsi_toimiala",
+    "hae_julkisia_palveluja",
+    "hae_tutkintoja",
+    "julkinen_palvelu",
+    "kela_etuudet",
+    "kela_vammaistuet",
+    "osoitteen_sijainti",
+    "saavutettavuusalue",
+    "hae_tilastoja",
+    "hae_yrityksia",
+    "hintaindeksi",
+    "indeksitarkistus",
+    "korot",
+    "koululomat",
+    "tilasto",
+    "tutkinnon_osaaminen",
+    "tutkinnon_peruste",
+    "tulevat_paivat",
+    "yrityksen_tiedot",
+    "toimipaikat_maakunnittain",
+    "sote_indikaattorit",
+    "sote_tilasto",
+    "yhteisoverot",
+    "tilaston_rakenne",
+    "yrityksen_talous",
+    "kaupparekisteri_ilmoitukset",
+    "asiakastarkistus",
+  ].sort();
+  check(JSON.stringify(rakenteiset) === JSON.stringify(ODOTETUT_RAKENTEISET), `rakenteinen: outputSchema ${ODOTETUT_RAKENTEISET.length} työkalulla (${rakenteiset.join(", ")})`);
   check(!varoitukset.length, `rakenteinen: ei testitilan varoituksia${varoitukset.length ? ` (${varoitukset.join("; ")})` : ""}`);
   const e = await kutsu("etsi_toimiala", { hakusana: "962" });
   check(!e.isError && e.structuredContent.osumat.some((o) => o.koodi === "96220" && o.taso === 5) && e.content[0].text.includes("96220 Kauneudenhoitopalvelut"), "rakenteinen: etsi_toimiala osumat ja teksti");
@@ -400,6 +430,133 @@ for (const [name, args, pred, maxFetch] of cases) {
   check(!kl.isError && kls.tila === "loytyi" && kls.kunta === "Kotka" && kls.loma_ajat.syysloma.alkaa === "2026-10-19", "rakenteinen: koululomat");
   const kl0 = await kutsu("koululomat", { kunta: "Helsinki" });
   check(!kl0.isError && kl0.structuredContent.tila === "kunta_ei_taulukossa" && kl0.structuredContent.loma_ajat === null, "rakenteinen: koululomat kunta ei taulukossa");
+
+  // Erä 1 (v1.19.0): toimipaikat_maakunnittain, sote_indikaattorit, sote_tilasto, yhteisoverot, tilaston_rakenne.
+  const tm = await kutsu("toimipaikat_maakunnittain", { toimiala: "96", maakunta: "Kymenlaakso" });
+  const tms = tm.structuredContent;
+  check(!tm.isError && tms.tila === "loytyi" && tms.toimialat[0].koodi.endsWith("96") && tms.toimialat[0].alueet.some((a) => a.nimi.includes("Kymenlaakso") && typeof a.toimipaikat === "number") && tm.content[0].text.includes(`Yritysten toimipaikat ${tms.vuosi}`) && tms.lahde.nimi.includes("Tilastokeskus"), "rakenteinen: toimipaikat_maakunnittain");
+  const DBENV = { DB: FAKE_DB };
+  const si = await kutsu("sote_indikaattorit", {}, DBENV);
+  const sis = si.structuredContent;
+  check(!si.isError && sis.tila === "loytyi" && sis.yhteensa === 3 && sis.indikaattorit[1].lataus === "kesken" && sis.indikaattorit[1].puuttuvat_vuodet.length === 2 && si.content[0].text.includes("2 Alkoholikuolemat | Tilastokeskus |  | vuodet ?–? | päivitetty – (lataus kesken, puuttuu vuodet 2019, 2020)"), "rakenteinen: sote_indikaattorit");
+  const si0 = await kutsu("sote_indikaattorit", { hakusana: "alkoholi" }, DBENV);
+  check(!si0.isError && si0.structuredContent.yhteensa === 2 && si0.structuredContent.hakusana === "alkoholi", "rakenteinen: sote_indikaattorit hakusana");
+  const st = await kutsu("sote_tilasto", { indikaattori: "1", alueet: ["Kotka", "Olematon"] }, DBENV);
+  const sts = st.structuredContent;
+  check(!st.isError && sts.tila === "loytyi" && sts.vuodet.join() === "2021,2022" && sts.alueet.length === 2 && sts.alueet[0].luokka === "kunta" && sts.alueet[0].arvot[0].absoluuttinen === 1200 && sts.puuttuvat_alueet[0] === "Olematon" && st.content[0].text.replace(/\u00a0/g, " ").includes("Kotka (kunta) | 7,12 (1 200) | 7,50"), "rakenteinen: sote_tilasto arvot, koko maa ja puuttuva alue");
+  const st2 = await kutsu("sote_tilasto", { indikaattori: "alkoholi", alueet: ["Kotka"] }, DBENV);
+  check(!st2.isError && st2.structuredContent.tila === "useita_osumia" && st2.structuredContent.ehdokkaat.length === 2 && st2.content[0].text.startsWith("Useita osumia"), "rakenteinen: sote_tilasto useita osumia");
+  const yv = await kutsu("yhteisoverot", { kunta: "Kotka", jarjestys: "tulo", sivu: 2 }, DBENV);
+  const yvs = yv.structuredContent;
+  check(!yv.isError && yvs.tila === "loytyi" && yvs.sivu === 2 && yvs.sivuja === 2 && yvs.seuraava === null && yvs.kunta_rajaus === true && yvs.yhteisot.length === 5 && yvs.yhteisot[0].sija === 26 && yv.content[0].text.includes("26. "), "rakenteinen: yhteisoverot sivutus ja kunta");
+  const yv1 = await kutsu("yhteisoverot", {}, DBENV);
+  check(!yv1.isError && yv1.structuredContent.yhteisoja === 61 && yv1.structuredContent.seuraava === 2 && yv1.structuredContent.yhteisot.length === 25 && yv1.content[0].text.includes("Lisää: sivu 2."), "rakenteinen: yhteisoverot koko maa");
+  const tr = await kutsu("tilaston_rakenne", { taulukko: "vaerak/11rc" });
+  const trs = tr.structuredContent;
+  const ika = trs?.muuttujat.find((v) => v.koodi === "ikaryhma_10_20180101");
+  check(!tr.isError && trs.taulukko === "vaerak/11rc" && ika.nimi === "Ikä" && ika.arvot.some((a) => a.koodi === "85-") && trs.lahde.linkki.endsWith("vaerak/11rc.px"), "rakenteinen: tilaston_rakenne");
+  const tr2 = await kutsu("tilaston_rakenne", { taulukko: "vaerak/11rc", muuttuja: "Ikä", hakusana: "85" });
+  check(!tr2.isError && tr2.structuredContent.muuttujat.length === 1 && tr2.structuredContent.muuttujat[0].naytto === "kaikki" && tr2.structuredContent.muuttujat[0].arvoja === tr2.structuredContent.muuttujat[0].arvot.length, "rakenteinen: tilaston_rakenne muuttuja ja hakusana");
+
+  // Erä 2 (v1.19.0): yrityksen_talous, kaupparekisteri_ilmoitukset, asiakastarkistus.
+  const ytl1 = await kutsu("yrityksen_talous", { y_tunnus: "0100379-9", tilikausi: "2024-12-31", kaikki_erat: true }, { DB: FAKE_DB });
+  const ytl1s = ytl1.structuredContent;
+  check(!ytl1.isError && ytl1s.nimi === "Asuntotekniikka Oy" && ytl1s.tilinpaatos.tila === "loytyi" && ytl1s.tilinpaatos.tuloslaskelma.some((r) => r.koodi === "x12" && r.selite.startsWith("netto") && typeof r.arvo === "number") && ytl1s.tilinpaatos.tase.length > 3 && ytl1s.tilinpaatos.kaikki_erat === true && ytl1s.verotiedot.tila === "ei_loytynyt" && ytl1s.verotiedot.ladatut_vuodet.join() === "2022,2023" && ytl1.content[0].text.includes("Muut taseen erät:"), "rakenteinen: yrityksen_talous tilinpäätös ja verotiedot");
+  const ytl2 = await kutsu("yrityksen_talous", { y_tunnus: "0112038-9" }, { DB: FAKE_DB });
+  const ytl2s = ytl2.structuredContent;
+  check(!ytl2.isError && ytl2s.verotiedot.tila === "loytyi" && ytl2s.verotiedot.vuodet.length === 2 && ytl2s.verotiedot.muutosverotus.length === 1 && ytl2.content[0].text.includes("Muutosverotus"), "rakenteinen: yrityksen_talous verotiedot (D1-korvike)");
+  const ytl3 = await kutsu("yrityksen_talous", { y_tunnus: "2474190-3" });
+  check(!ytl3.isError && ytl3.structuredContent.tilinpaatos.tila === "ei_digitaalista" && ytl3.structuredContent.verotiedot.tila === "ei_kytketty", "rakenteinen: yrityksen_talous ei tilinpäätöstä eikä kantaa");
+  const krk1 = await kutsu("kaupparekisteri_ilmoitukset", { y_tunnus: "0112038-9", asia: "hallitus", alkaen: "2020-01-01", asti: "2025-12-31" });
+  const krk1s = krk1.structuredContent;
+  check(!krk1.isError && krk1s.haku === "yritys" && krk1s.tila === "loytyi" && krk1s.yritys.nimi === "Nokia Oyj" && krk1s.ilmoitukset.length === krk1s.ilmoituksia_yhteensa && krk1s.ilmoitukset.every((n) => n.pvm >= "2020-01-01" && n.pvm <= "2025-12-31" && n.merkinnat.length <= 12) && krk1.content[0].text.includes(`: ${krk1s.ilmoituksia_yhteensa}.`), "rakenteinen: kaupparekisteri_ilmoitukset yrityksen ilmoitukset");
+  const krk2 = await kutsu("kaupparekisteri_ilmoitukset", { asia: "uudet yritykset", toimiala: "62100, 62010, 47", alkaen: "2026-11-01", asti: "2026-11-30" });
+  const krk2s = krk2.structuredContent;
+  check(!krk2.isError && krk2s.haku === "yleinen" && krk2s.kriteerit.toimialat.length === 3 && krk2s.toimialahaku.toimialoittain.length === 3 && krk2s.yritykset.length === krk2s.naytetty && krk2s.yritykset.every((y) => y.ilmoitukset.length <= 3) && krk2.content[0].text.includes("Toimialoittain:"), "rakenteinen: kaupparekisteri_ilmoitukset toimialahaku");
+  const krk3 = await kutsu("kaupparekisteri_ilmoitukset", { nimi: "Nokia", sivu: 2 });
+  const krk3s = krk3.structuredContent;
+  check(!krk3.isError && krk3s.sivu === 2 && krk3s.sivuja >= 2 && krk3s.yhteensa > 50 && krk3s.yritykset.length > 0 && krk3s.yritykset.length <= 50 && krk3s.toimialahaku === null, "rakenteinen: kaupparekisteri_ilmoitukset sivutus");
+  const krk4 = await kutsu("kaupparekisteri_ilmoitukset", { y_tunnus: "9999999-9" });
+  check(!krk4.isError && krk4.structuredContent.tila === "ei_loytynyt" && krk4.content[0].text.includes("ei löytynyt yritystä"), "rakenteinen: kaupparekisteri_ilmoitukset ei löytynyt");
+  const atk1 = await kutsu("asiakastarkistus", { y_tunnus: "0469852-2" });
+  const atk1s = atk1.structuredContent;
+  check(!atk1.isError && atk1s.tila === "loytyi" && atk1s.perustiedot.tilanteet.includes("konkurssissa") && atk1s.kaupparekisteri.riskimerkintoja > 0 && atk1s.havainnot.length > 0 && atk1.content[0].text.includes("HAVAINNOT"), "rakenteinen: asiakastarkistus konkurssissa oleva yritys");
+  const atk2 = await kutsu("asiakastarkistus", { y_tunnus: "0100379-9" }, { DB: FAKE_DB });
+  const atk2s = atk2.structuredContent;
+  check(!atk2.isError && atk2s.talous.tilinpaatos.tila === "loytyi" && typeof atk2s.talous.tilinpaatos.tilikauden_tulos === "number" && atk2s.talous.verotus.tila === "ei_tietoja" && atk2s.perustiedot.ennakkoperintarekisteri === true && atk2.content[0].text.includes("Digitaalinen tilinpäätös"), "rakenteinen: asiakastarkistus talous ja verotus");
+  const atk3 = await kutsu("asiakastarkistus", { y_tunnus: "9999999-9" });
+  check(!atk3.isError && atk3.structuredContent.tila === "ei_loytynyt" && atk3.content[0].text.includes("ei löytynyt yritystä"), "rakenteinen: asiakastarkistus ei löytynyt");
+  // Erä 3: julkinen_palvelu, saavutettavuusalue, osoitteen_sijainti, kela_etuudet, kela_vammaistuet.
+  const e3_jp = await kutsu("julkinen_palvelu", { palvelu: "72d2a7e0-1deb-4970-aac3-e8ff915ffb57" });
+  const e3_jps = e3_jp.structuredContent;
+  check(!e3_jp.isError && /^[0-9a-f-]{36}$/.test(e3_jps.tunniste) && typeof e3_jps.nimi === "string" && e3_jps.organisaatiot.length > 0 && Array.isArray(e3_jps.kanavat) && e3_jps.lahde.nimi && e3_jp.content[0].text.includes("Asiointikanavat"), "rakenteinen: julkinen_palvelu");
+  const e3_sa = await kutsu("saavutettavuusalue", { keskipiste: "48100", sade_km: 5, toimiala: "96220" });
+  const e3_sas = e3_sa.structuredContent;
+  check(!e3_sa.isError && e3_sas.sade_km === 5 && e3_sas.asukkaat.yhteensa > 1000 && e3_sas.postinumeroalueet.length > 0 && e3_sas.postinumeroalueet[0].koodi && e3_sas.lahde.nimi && e3_sa.content[0].text.includes("Kauneudenhoitopalvelut"), "rakenteinen: saavutettavuusalue");
+  const e3_sa2 = await kutsu("saavutettavuusalue", { keskipiste: "Keskuskatu 10, Kotka" });
+  check(e3_sa2.isError === true && e3_sa2.content[0].text.includes("Geokoodausta ei ole kytketty"), "rakenteinen: saavutettavuusalue ilman geokoodausavainta on virhe");
+  const palautaVerkko = asennaVerkkovaletta();
+  try {
+    const AVAIN = { MML_API_KEY: "testiavain" };
+    const e3_os1 = await kutsu("osoitteen_sijainti", { osoite: "Testikatu 1 Testikylä" }, AVAIN);
+    const e3_os1s = e3_os1.structuredContent;
+    check(!e3_os1.isError && e3_os1s.tila === "loytyi" && e3_os1s.osumat.length === 3 && e3_os1s.osumat.every((h) => Number.isFinite(h.leveysaste) && Number.isFinite(h.pituusaste) && h.selite) && e3_os1s.lahde.nimi.includes("Maanmittauslaitos") && e3_os1.content[0].text.includes("3 osumaa"), "rakenteinen: osoitteen_sijainti");
+    const e3_os2 = await kutsu("osoitteen_sijainti", { osoite: "ei-ole" }, AVAIN);
+    check(!e3_os2.isError && e3_os2.structuredContent.tila === "ei_loytynyt" && e3_os2.structuredContent.osumat.length === 0 && e3_os2.content[0].text.includes("ei löytynyt"), "rakenteinen: osoitteen_sijainti ei löytynyt");
+    const e3_sa3 = await kutsu("saavutettavuusalue", { keskipiste: "Keskuskatu 10, Kotka", sade_km: 2 }, AVAIN);
+    check(!e3_sa3.isError, "rakenteinen: saavutettavuusalue osoitteella (geokoodaus)") ;
+    const e3_ke1 = await kutsu("kela_etuudet", { alue: "Kotka", kuukausi: "2025-06" });
+    const e3_ke1s = e3_ke1.structuredContent;
+    check(!e3_ke1.isError && e3_ke1s.tyyppi === "yhteenveto" && e3_ke1s.alue.laji === "kunta" && e3_ke1s.jakso.kuukausi === 202506 && e3_ke1s.etuudet.length > 3 && e3_ke1s.etuudet.every((e) => Number.isFinite(e.saajat) && Number.isFinite(e.maksettu_eur)) && e3_ke1s.lahde.nimi.includes("Kela") && e3_ke1.content[0].text.includes("Kelan etuudet: Kotka (kunta), 6/2025"), "rakenteinen: kela_etuudet yhteenveto");
+    const e3_ke2 = await kutsu("kela_etuudet", { alue: "Kotka", etuus: "lapsilisä", alkaen: "2025-01", kuukausi: "2025-06" });
+    const e3_ke2s = e3_ke2.structuredContent;
+    check(!e3_ke2.isError && e3_ke2s.tyyppi === "sarja" && e3_ke2s.etuus === "Lapsilisä" && e3_ke2s.kuukaudet.length === 6 && e3_ke2s.kuukaudet[0].kuukausi === 202501 && e3_ke2s.kuukaudet.at(-1).kuukausi === 202506 && e3_ke2.content[0].text.includes("1/2025 |"), "rakenteinen: kela_etuudet sarja");
+    const e3_ke3 = await kutsu("kela_etuudet", { alue: "Kymenlaakso", vuosi: 2024 });
+    check(!e3_ke3.isError && e3_ke3.structuredContent.jakso.laji === "vuosi" && e3_ke3.structuredContent.jakso.vuosi === 2024 && e3_ke3.structuredContent.alue.laji === "hyvinvointialue" && e3_ke3.content[0].text.includes("Vuositasolla ei ole"), "rakenteinen: kela_etuudet vuosi");
+    const e3_ke4 = await kutsu("kela_etuudet", { etuus: "tuki" });
+    check(e3_ke4.isError === true && e3_ke4.content[0].text.includes("Useita etuuksia"), "rakenteinen: kela_etuudet virhe");
+    const e3_kv1 = await kutsu("kela_vammaistuet", { alue: "Kotka", kuukausi: "2025-06" });
+    const e3_kv1s = e3_kv1.structuredContent;
+    check(!e3_kv1.isError && e3_kv1s.kuukausi === 202506 && e3_kv1s.tuen_tasot.length > 0 && e3_kv1s.tuen_tasot.every((t) => t.etuus && t.taso && Number.isFinite(t.saajat)) && e3_kv1s.sukupuolet.length > 0 && e3_kv1s.lahde.nimi.includes("Kela") && e3_kv1.content[0].text.includes("Kelan vammaistuet: Kotka (kunta), 6/2025"), "rakenteinen: kela_vammaistuet");
+    const e3_kv2 = await kutsu("kela_vammaistuet", { alue: "koko maa", kuukausi: "2025-06", sairausryhmat: true });
+    check(!e3_kv2.isError && Array.isArray(e3_kv2.structuredContent.sairausryhmat), "rakenteinen: kela_vammaistuet sairauspääryhmät");
+  } finally {
+    palautaVerkko();
+  }
+  // Erä 4: hae_tutkintoja, tutkinnon_peruste, tutkinnon_osaaminen (ePerusteet).
+  const e4_ht = await kutsu("hae_tutkintoja", { hakusana: "hieroja" });
+  const e4_hts = e4_ht.structuredContent;
+  check(!e4_ht.isError && e4_hts.yhteensa > 0 && e4_hts.tutkinnot.length > 0 && e4_hts.tutkinnot.every((t) => t.nimi && t.perusteet.length > 0 && t.perusteet.every((p) => p.diaarinumero && p.linkki)) && e4_hts.lahde.nimi.includes("ePerusteet") && e4_ht.content[0].text.includes("perustetta"), "rakenteinen: hae_tutkintoja");
+  const e4_tp = await kutsu("tutkinnon_peruste", { peruste: "hieroja" });
+  const e4_tps = e4_tp.structuredContent;
+  check(!e4_tp.isError && e4_tps.peruste.diaarinumero && Number.isFinite(e4_tps.peruste.id) && e4_tps.peruste.osaamisalat.length > 0 && typeof e4_tps.muodostuminen.rakenne === "string" && e4_tps.linkit.peruste.startsWith("https://") && e4_tps.lahde.nimi && e4_tp.content[0].text.includes(e4_tps.peruste.diaarinumero), "rakenteinen: tutkinnon_peruste");
+  const e4_to1 = await kutsu("tutkinnon_osaaminen", { peruste: "hieroja" });
+  const e4_to1s = e4_to1.structuredContent;
+  check(!e4_to1.isError && e4_to1s.tila === "luettelo" && e4_to1s.tutkinnon_osat.length === e4_to1s.osia_yhteensa && e4_to1s.tutkinnon_osat.every((o) => o.nimi && ["ammatilliset", "yhteiset"].includes(o.ryhma)) && e4_to1.content[0].text.includes(`TUTKINNON OSAT (${e4_to1s.osia_yhteensa})`), "rakenteinen: tutkinnon_osaaminen luettelo");
+  const e4_osa = e4_to1s.tutkinnon_osat.find((o) => o.ryhma === "ammatilliset").nimi;
+  const e4_to2 = await kutsu("tutkinnon_osaaminen", { peruste: "hieroja", tutkinnon_osa: e4_osa, arviointi: true });
+  const e4_to2s = e4_to2.structuredContent;
+  check(!e4_to2.isError && e4_to2s.tila === "osa" && e4_to2s.tutkinnon_osa.nimi === e4_osa && e4_to2s.arviointi_pyydetty === true && e4_to2s.sisalto.length > 0 && e4_to2s.sisalto.every((x) => x.otsikko && Array.isArray(x.rivit)) && e4_to2s.katkaistu === false, "rakenteinen: tutkinnon_osaaminen osa");
+  const e4_to3 = await kutsu("tutkinnon_osaaminen", { peruste: "hieroja", hakusana: "zzzqqxx" });
+  check(e4_to3.isError === true && e4_to3.content[0].text.includes("ei löytynyt"), "rakenteinen: tutkinnon_osaaminen ei osumaa on virhe");
+  // Erä 5: avoimet_tyopaikat.
+  const e5_a = await kutsu("avoimet_tyopaikat", { ammatti: ["parturi-kampaaja", "hieroja"], alue: "Kymenlaakso", kuukausia: 6, vertailu: true });
+  const e5_as = e5_a.structuredContent;
+  const e5_solu = (c) => c && (c.tila === "luku" ? Number.isFinite(c.arvo) : c.arvo === null && ["salassa", "ei_tietoa"].includes(c.tila));
+  check(!e5_a.isError && e5_as.ammatit.length === 2 && e5_as.alue.kunta === null && e5_as.kuukausia === 6 && e5_as.vertailu === true && e5_as.tulokset.length === 2 && e5_as.tulokset.every((t) => t.kuukaudet.length === 6 && t.kuukaudet.at(-1).kuukausi === e5_as.uusin_kuukausi && e5_solu(t.uusin) && t.hakijat && e5_solu(t.hakijat.kaikki) && t.kuukaudet.every((k) => e5_solu(k.avoimia) && e5_solu(k.hakijoita) && e5_solu(k.tyottomia)) && t.maakunnat.jarjestys.every((r, i) => r.sija === i + 1 && e5_solu(r.arvo))) && e5_as.lahde.nimi.includes("KEHA") && e5_a.content[0].text.includes("Kuukausittain (6 kk): avoimia | työnhakijoita | työttömiä"), "rakenteinen: avoimet_tyopaikat");
+  const e5_b = await kutsu("avoimet_tyopaikat", { ammatti: ["hieroja"] });
+  const e5_bs = e5_b.structuredContent;
+  check(!e5_b.isError && e5_bs.alue.koodi === "SSS" && e5_bs.kuukausia === 12 && e5_bs.tulokset[0].hakijat === null && e5_bs.tulokset[0].kuukaudet.every((k) => k.hakijoita === null) && e5_bs.kunta === null && (e5_bs.sektori.tila === "ok" ? e5_bs.sektori.ammattiluokat.length === 1 : typeof e5_bs.sektori.syy === "string"), "rakenteinen: avoimet_tyopaikat ilman vertailua, koko maa");
+  const e5_c = await kutsu("avoimet_tyopaikat", { ammatti: ["zzzqq"] });
+  check(e5_c.isError === true && e5_c.content[0].text.includes("ei löytynyt työnvälitystilaston ammattiryhmistä"), "rakenteinen: avoimet_tyopaikat tuntematon ammatti on virhe");
+  const palautaVerkko5 = asennaVerkkovaletta();
+  try {
+    const e5_d = await kutsu("avoimet_tyopaikat", { ammatti: ["hieroja"], alue: "Kotka", kuukausia: 3 });
+    const e5_ds = e5_d.structuredContent;
+    check(!e5_d.isError && e5_ds.alue.kunta && e5_ds.alue.kunta.nimi === "Kotka" && e5_ds.kunta && e5_ds.kunta.nimi === "Kotka" && (e5_ds.kunta.tila === "virhe" || e5_ds.kunta.mittarit.length === 2) && e5_d.content[0].text.includes("ohjattu maakuntaan"), "rakenteinen: avoimet_tyopaikat kunta ohjataan maakuntaan");
+  } finally {
+    palautaVerkko5();
+  }
 }
 
 // Salainen polku: kun MCP_PATH_SECRET on asetettu, vain /mcp/<salaisuus> vastaa (sama kuin ennen runkoa).
