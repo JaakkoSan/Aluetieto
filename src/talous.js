@@ -17,6 +17,8 @@ import { fetchJson, HttpError, userAgent } from "./http.js";
 const KHI = "https://pxdata.stat.fi/PxWeb/api/v1/fi/StatFin/khi";
 const ECB = "https://data-api.ecb.europa.eu/service/data/FM";
 const DAY = 86400;
+// EKP:n rajapinta antaa ajoittain 503:a useita kertoja peräkkäin (CI 8.12.2026), joten yritetään viisi kertaa (odotus 0,5, 1, 2 ja 4 s).
+const EKP_YRITYKSIA = 5;
 
 // ---------- Hintaindeksit ----------
 
@@ -114,7 +116,7 @@ async function fetchCsv(url, ttl) {
     if (hit) return await hit.text();
   }
   let last;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < EKP_YRITYKSIA; attempt++) {
     try {
       const res = await fetch(url, { headers: { Accept: "text/csv", "User-Agent": userAgent() } });
       if (res.ok) {
