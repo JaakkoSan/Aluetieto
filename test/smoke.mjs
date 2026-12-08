@@ -267,6 +267,10 @@ for (const [name, args, pred, maxFetch] of cases) {
     globalThis.fetch = async () => new Response(JSON.stringify(meta), { status: 200 });
     const n = await tool("tilasto", { taulukko: "vaerak/koe1", valinnat: { Tuntematon: "1" } });
     check(n.isError && n.text.includes('Muuttujaa "Tuntematon" ei ole taulukossa'), "virheteksti: NaytettavaVirhe (StatFinin valintavirhe) näkyy yhä");
+    const pitkaMeta = { title: "Koe", variables: Array.from({ length: 60 }, (_, i) => ({ code: `Muuttuja${i}`, text: `Pitkä muuttujan nimi ${i}`, values: ["1"], valueTexts: ["1"] })) };
+    globalThis.fetch = async () => new Response(JSON.stringify(pitkaMeta), { status: 200 });
+    const pm = await tool("tilasto", { taulukko: "vaerak/koe2", valinnat: { Tuntematon: "1" } });
+    check(pm.isError && pm.text.length <= 500 && pm.text.includes("Muuttuja0 (Pitkä muuttujan nimi 0)") && pm.text.includes("näytetty) Koko luettelo: tilaston_rakenne."), "virheteksti: pitkä muuttujaluettelo rajataan 500 merkkiin ohjeella");
   } finally {
     globalThis.fetch = orig;
     console.error = origErr;
