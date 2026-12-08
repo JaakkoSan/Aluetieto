@@ -295,6 +295,7 @@ for (const [name, args, pred, maxFetch] of cases) {
     "aluetarkistus",
     "etsi_toimiala",
     "hae_julkisia_palveluja",
+    "hae_tutkintoja",
     "julkinen_palvelu",
     "kela_etuudet",
     "kela_vammaistuet",
@@ -307,6 +308,8 @@ for (const [name, args, pred, maxFetch] of cases) {
     "korot",
     "koululomat",
     "tilasto",
+    "tutkinnon_osaaminen",
+    "tutkinnon_peruste",
     "tulevat_paivat",
     "yrityksen_tiedot",
     "toimipaikat_maakunnittain",
@@ -519,6 +522,22 @@ for (const [name, args, pred, maxFetch] of cases) {
   } finally {
     palautaVerkko();
   }
+  // Erä 4: hae_tutkintoja, tutkinnon_peruste, tutkinnon_osaaminen (ePerusteet).
+  const e4_ht = await kutsu("hae_tutkintoja", { hakusana: "hieroja" });
+  const e4_hts = e4_ht.structuredContent;
+  check(!e4_ht.isError && e4_hts.yhteensa > 0 && e4_hts.tutkinnot.length > 0 && e4_hts.tutkinnot.every((t) => t.nimi && t.perusteet.length > 0 && t.perusteet.every((p) => p.diaarinumero && p.linkki)) && e4_hts.lahde.nimi.includes("ePerusteet") && e4_ht.content[0].text.includes("perustetta"), "rakenteinen: hae_tutkintoja");
+  const e4_tp = await kutsu("tutkinnon_peruste", { peruste: "hieroja" });
+  const e4_tps = e4_tp.structuredContent;
+  check(!e4_tp.isError && e4_tps.peruste.diaarinumero && Number.isFinite(e4_tps.peruste.id) && e4_tps.peruste.osaamisalat.length > 0 && typeof e4_tps.muodostuminen.rakenne === "string" && e4_tps.linkit.peruste.startsWith("https://") && e4_tps.lahde.nimi && e4_tp.content[0].text.includes(e4_tps.peruste.diaarinumero), "rakenteinen: tutkinnon_peruste");
+  const e4_to1 = await kutsu("tutkinnon_osaaminen", { peruste: "hieroja" });
+  const e4_to1s = e4_to1.structuredContent;
+  check(!e4_to1.isError && e4_to1s.tila === "luettelo" && e4_to1s.tutkinnon_osat.length === e4_to1s.osia_yhteensa && e4_to1s.tutkinnon_osat.every((o) => o.nimi && ["ammatilliset", "yhteiset"].includes(o.ryhma)) && e4_to1.content[0].text.includes(`TUTKINNON OSAT (${e4_to1s.osia_yhteensa})`), "rakenteinen: tutkinnon_osaaminen luettelo");
+  const e4_osa = e4_to1s.tutkinnon_osat.find((o) => o.ryhma === "ammatilliset").nimi;
+  const e4_to2 = await kutsu("tutkinnon_osaaminen", { peruste: "hieroja", tutkinnon_osa: e4_osa, arviointi: true });
+  const e4_to2s = e4_to2.structuredContent;
+  check(!e4_to2.isError && e4_to2s.tila === "osa" && e4_to2s.tutkinnon_osa.nimi === e4_osa && e4_to2s.arviointi_pyydetty === true && e4_to2s.sisalto.length > 0 && e4_to2s.sisalto.every((x) => x.otsikko && Array.isArray(x.rivit)) && e4_to2s.katkaistu === false, "rakenteinen: tutkinnon_osaaminen osa");
+  const e4_to3 = await kutsu("tutkinnon_osaaminen", { peruste: "hieroja", hakusana: "zzzqqxx" });
+  check(e4_to3.isError === true && e4_to3.content[0].text.includes("ei löytynyt"), "rakenteinen: tutkinnon_osaaminen ei osumaa on virhe");
 }
 
 // Salainen polku: kun MCP_PATH_SECRET on asetettu, vain /mcp/<salaisuus> vastaa (sama kuin ennen runkoa).

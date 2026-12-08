@@ -565,6 +565,9 @@ const RAKENTEISET = [
   "osoitteen_sijainti",
   "kela_etuudet",
   "kela_vammaistuet",
+  "hae_tutkintoja",
+  "tutkinnon_peruste",
+  "tutkinnon_osaaminen",
 ];
 export const TOOLS = MAARITTELYT.filter((t) => !RAKENTEISET.includes(t.name));
 
@@ -2842,13 +2845,20 @@ const epType = (p) => ep.TYPES[p.koulutustyyppi] ?? "muu koulutus";
 const epUnit = (p) => (p.suoritustavat?.[0]?.laajuusYksikko === "OSAAMISPISTE" || !p.suoritustavat?.length ? "osp" : ep.unitOf(p.suoritustavat[0]));
 const epName = (p, kieli) => ep.L(p.nimi, kieli);
 
-function epNotes(p, kieli, extra = []) {
+/** Yhteiset huomautukset (EP_NOTES, terveydenhuollon huomautus nimien mukaan) tekstilistana. */
+function epNotes(p, kieli) {
   const names = [epName(p, "fi"), ...(p.tutkintonimikkeet ?? []).map((t) => ep.L(t.nimi, "fi")), ...(p.osaamisalat ?? []).map((o) => ep.L(o.nimi, "fi"))].join(" ");
-  return ["", ...EP_NOTES, ...(EP_HEALTH_RE.test(names) ? [EP_HEALTH_NOTE] : []), ...extra];
+  return [...EP_NOTES, ...(EP_HEALTH_RE.test(names) ? [EP_HEALTH_NOTE] : [])];
 }
 
-function epSource(p, kieli) {
-  return `${ep.EP_SOURCE}, ${epName(p, kieli)}, määräys ${p.diaarinumero}: ${ep.perusteUrl(p.id, kieli)}`;
+const EP_LAHDE_NIMI = "Opetushallitus, ePerusteet (tutkinnon perusteet)";
+function epLahde(p, kieli) {
+  return { nimi: `${EP_LAHDE_NIMI}, ${epName(p, kieli)}, määräys ${p.diaarinumero}`, linkki: ep.perusteUrl(p.id, kieli) };
+}
+
+/** Tekstitulosteen lähderivi lähteen tiedoista. */
+function epSourceTeksti(d) {
+  return `${ep.EP_SOURCE}, ${d.peruste.nimi}, määräys ${d.peruste.diaarinumero}: ${d.lahde.linkki}`;
 }
 
 /** Tutkintonimikkeet osaamisaloineen hakutuloksen tiedoista. */
@@ -2871,7 +2881,7 @@ function epOsuma(p, q, kieli) {
   return "tutkinnon osan nimi (katso tutkinnon_osaaminen, hakusana)";
 }
 
-async function haeTutkintoja(args) {
+async function haeTutkintojaData(args) {
   const budget = newBudget(3);
   const q = String(args.hakusana ?? "").trim();
   if (q.length > 200) throw new UserError("Hakusana on liian pitkä (enintään 200 merkkiä).");
@@ -2905,35 +2915,67 @@ async function haeTutkintoja(args) {
   }
   const now = Date.now();
   const pages = Math.ceil(res.total / 10);
-  const lines = [
-    `ePerusteet: "${q}"${tyypit ? `, ${ep.TYPES[tyypit[0]]}` : ""}${vo ? `, voimassaolo ${vo}` : ""}: ${res.total} perustetta${pages > 1 ? `, sivu ${sivu}/${pages}` : ""}`,
-    "",
-  ];
+  const tutkinnot = [];
   for (const list of groups.values()) {
     list.sort((a, b) => (b.voimassaoloAlkaa ?? 0) - (a.voimassaoloAlkaa ?? 0));
     const first = list[0];
-    lines.push(`${epName(first, kieli)} (${epType(first)}${first.laajuus ? `, ${first.laajuus} ${epUnit(first)}` : ""})`);
     let prevOa = null;
     let prevTn = null;
-    list.forEach((p, i) => {
+    const perusteet = list.map((p, i) => {
       const st = ep.status(p, now);
-      const korvaa = i > 0 ? `; uudempi peruste ${list[i - 1].diaarinumero}` : "";
-      lines.push(`- ${p.diaarinumero}: ${st.text}${korvaa}. Peruste id ${p.id}.`);
       const oaList = (p.osaamisalat ?? []).map((o) => ep.L(o.nimi, kieli).trim());
       const tnList = epNimikkeet(p, kieli);
       const oa = [...oaList].sort().join("|");
       const tn = (p.tutkintonimikkeet ?? []).map((t) => ep.L(t.nimi, kieli).trim()).sort().join("|");
-      if (oa && oa !== prevOa) lines.push(`  Osaamisalat: ${oaList.join(", ")}`);
-      if (tn && tn !== prevTn) lines.push(`  Tutkintonimikkeet: ${tnList.join(", ")}`);
+      const rivi = {
+        diaarinumero: p.diaarinumero,
+        id: p.id,
+        tila: st.key,
+        tila_teksti: st.text,
+        korvaa_uudemman: i > 0 ? list[i - 1].diaarinumero : null,
+        osaamisalat: oaList,
+        osaamisalat_uusi_tai_muuttunut: !!(oa && oa !== prevOa),
+        tutkintonimikkeet: tnList,
+        tutkintonimikkeet_uusi_tai_muuttunut: !!(tn && tn !== prevTn),
+        osuma: epOsuma(p, q, kieli),
+        linkki: ep.perusteUrl(p.id, kieli),
+      };
       prevOa = oa;
       prevTn = tn;
-      const osuma = epOsuma(p, q, kieli);
-      if (osuma) lines.push(`  Osuma: ${osuma}`);
-      lines.push(`  ${ep.perusteUrl(p.id, kieli)}`);
+      return rivi;
     });
+    tutkinnot.push({ nimi: epName(first, kieli), tyyppi: epType(first), laajuus: first.laajuus ?? null, yksikko: epUnit(first), perusteet });
+  }
+  return {
+    hakusana: q,
+    tyyppi: tyypit ? ep.TYPES[tyypit[0]] : null,
+    voimassaolo: vo ?? null,
+    yhteensa: res.total,
+    sivu,
+    sivuja: pages,
+    seuraava: pages > sivu ? sivu + 1 : null,
+    tutkinnot,
+    lahde: { nimi: EP_LAHDE_NIMI, linkki: "https://eperusteet.opintopolku.fi/" },
+  };
+}
+
+function haeTutkintojaTeksti(d) {
+  const lines = [
+    `ePerusteet: "${d.hakusana}"${d.tyyppi ? `, ${d.tyyppi}` : ""}${d.voimassaolo ? `, voimassaolo ${d.voimassaolo}` : ""}: ${d.yhteensa} perustetta${d.sivuja > 1 ? `, sivu ${d.sivu}/${d.sivuja}` : ""}`,
+    "",
+  ];
+  for (const t of d.tutkinnot) {
+    lines.push(`${t.nimi} (${t.tyyppi}${t.laajuus ? `, ${t.laajuus} ${t.yksikko}` : ""})`);
+    for (const p of t.perusteet) {
+      lines.push(`- ${p.diaarinumero}: ${p.tila_teksti}${p.korvaa_uudemman ? `; uudempi peruste ${p.korvaa_uudemman}` : ""}. Peruste id ${p.id}.`);
+      if (p.osaamisalat_uusi_tai_muuttunut) lines.push(`  Osaamisalat: ${p.osaamisalat.join(", ")}`);
+      if (p.tutkintonimikkeet_uusi_tai_muuttunut) lines.push(`  Tutkintonimikkeet: ${p.tutkintonimikkeet.join(", ")}`);
+      if (p.osuma) lines.push(`  Osuma: ${p.osuma}`);
+      lines.push(`  ${p.linkki}`);
+    }
     lines.push("");
   }
-  if (pages > sivu) lines.push(`Lisää tuloksia: sivu ${sivu + 1}.`);
+  if (d.seuraava) lines.push(`Lisää tuloksia: sivu ${d.seuraava}.`);
   lines.push(
     "Saman tutkinnon perusteet on ryhmitelty uusin ensin; uudempi peruste korvaa vanhemman, jota sovelletaan siirtymäajan loppuun niihin, jotka ovat aloittaneet sen mukaan.",
     "Tarkemmat tiedot: tutkinnon_peruste (diaarinumero) ja tutkinnon_osaaminen.",
@@ -2957,58 +2999,93 @@ async function epResolve(input, kieli, budget) {
   return r;
 }
 
-function epHead(p, kieli, muut, now = Date.now()) {
-  const kielet = [...(p.kielet ?? [])].sort((a, b) => (a === "fi" ? -1 : b === "fi" ? 1 : a.localeCompare(b))).map((k) => ({ fi: "suomi", sv: "ruotsi", en: "englanti", se: "saame" })[k] ?? k).join(", ");
+/** Perusteen otsikkotiedot rakenteena. */
+function epHeadData(p, kieli, muut, now = Date.now()) {
+  const kielet = [...(p.kielet ?? [])].sort((a, b) => (a === "fi" ? -1 : b === "fi" ? 1 : a.localeCompare(b))).map((k) => ({ fi: "suomi", sv: "ruotsi", en: "englanti", se: "saame" })[k] ?? k);
+  const st = ep.status(p, now);
+  return {
+    nimi: epName(p, kieli),
+    tyyppi: epType(p),
+    diaarinumero: p.diaarinumero,
+    tila: st.key,
+    tila_teksti: st.text,
+    paatospvm: p.paatospvm ? ep.fmtDay(p.paatospvm) : null,
+    laajuus: p.laajuus ? p.laajuus : null,
+    yksikko: epUnit(p),
+    kielet,
+    id: p.id,
+    osaamisalat: (p.osaamisalat ?? []).map((o) => ({ nimi: ep.L(o.nimi, kieli), arvo: o.arvo })),
+    tutkintonimikkeet: epNimikkeet(p, kieli),
+    muut_perusteet: (muut ?? []).map((m) => ({ diaarinumero: m.diaarinumero, tila_teksti: ep.status(m, now).text })),
+  };
+}
+
+function epHead(h) {
   const lines = [
-    `${epName(p, kieli)} (${epType(p)}), peruste ${p.diaarinumero}`,
-    `Tila: ${ep.status(p, now).text}`,
-    [
-      p.paatospvm ? `Päätös ${ep.fmtDay(p.paatospvm)}` : null,
-      p.laajuus ? `laajuus ${p.laajuus} ${epUnit(p)}` : null,
-      kielet ? `kielet ${kielet}` : null,
-      `peruste id ${p.id}`,
-    ]
-      .filter(Boolean)
-      .join(", "),
+    `${h.nimi} (${h.tyyppi}), peruste ${h.diaarinumero}`,
+    `Tila: ${h.tila_teksti}`,
+    [h.paatospvm ? `Päätös ${h.paatospvm}` : null, h.laajuus ? `laajuus ${h.laajuus} ${h.yksikko}` : null, h.kielet.length ? `kielet ${h.kielet.join(", ")}` : null, `peruste id ${h.id}`].filter(Boolean).join(", "),
   ];
-  const oa = (p.osaamisalat ?? []).map((o) => `${ep.L(o.nimi, kieli)} (${o.arvo})`);
+  const oa = h.osaamisalat.map((o) => `${o.nimi} (${o.arvo})`);
   if (oa.length) lines.push(`Osaamisalat: ${oa.join(", ")}`);
-  const tn = epNimikkeet(p, kieli);
-  if (tn.length) lines.push(`Tutkintonimikkeet: ${tn.join(", ")}`);
-  if (muut?.length) {
-    lines.push(`Saman tutkinnon muut perusteet: ${muut.map((m) => `${m.diaarinumero}: ${ep.status(m, now).text}`).join("; ")}`);
+  if (h.tutkintonimikkeet.length) lines.push(`Tutkintonimikkeet: ${h.tutkintonimikkeet.join(", ")}`);
+  if (h.muut_perusteet.length) {
+    lines.push(`Saman tutkinnon muut perusteet: ${h.muut_perusteet.map((m) => `${m.diaarinumero}: ${m.tila_teksti}`).join("; ")}`);
   }
   return lines;
 }
 
-async function tutkinnonPeruste(args) {
+async function tutkinnonPerusteData(args) {
   const budget = newBudget(6);
   const kieli = epKieli(args.kieli);
   const { peruste: p, muut } = await epResolve(args.peruste, kieli, budget);
   const [stAll, mk] = await Promise.all([ep.suoritustavat(p.id, budget), ep.maarayskirje(p.id, budget)]);
   const st = ep.pickSuoritustapa(stAll);
   if (st) await ep.ensureNames(p.id, st, newBudget(80));
-  const lines = epHead(p, kieli, muut);
-  if (!st) {
-    lines.push("", "Perusteessa ei ole tutkinnon muodostumista.");
-  } else {
+  const head = epHeadData(p, kieli, muut);
+  let muodostuminen = null;
+  if (st) {
     const kuvaus = ep.htmlText(ep.L(st.rakenne?.kuvaus, kieli));
-    if (kuvaus) lines.push("", "Muodostumisen kuvaus:", cut(kuvaus, 2500));
     const tree = ep.treeText(st, { kieli, osaamisala: args.osaamisala });
     if (args.osaamisala && !tree.matched) {
       const all = ep.osaamisalatOf(st, kieli);
       throw new UserError(`Osaamisalaa "${args.osaamisala}" ei löytynyt. Perusteen osaamisalat: ${all.map((o) => `${o.nimi}${o.koodi ? ` (${o.koodi})` : ""}`).join(", ") || "ei osaamisaloja"}.`);
     }
-    lines.push("", `TUTKINNON MUODOSTUMINEN (${ep.unitOf(st)} = osaamispistettä)`, tree.text);
-    if (tree.skipped.length) lines.push(`(Rajattu pois: ${tree.skipped.join(", ")})`);
-    if (stAll.length > 1) lines.push(`Muut suoritustavat: ${stAll.filter((s) => s !== st).map((s) => s.suoritustapakoodi).join(", ")}`);
+    muodostuminen = {
+      yksikko: ep.unitOf(st),
+      kuvaus: kuvaus || null,
+      rakenne: tree.text,
+      rajattu_pois: tree.skipped,
+      muut_suoritustavat: stAll.length > 1 ? stAll.filter((s) => s !== st).map((s) => s.suoritustapakoodi) : [],
+    };
   }
   const liite = mk?.liitteet?.[kieli] ?? mk?.liitteet?.fi;
+  return {
+    peruste: head,
+    muodostuminen,
+    maarays_pdf: liite?.id ? ep.liiteUrl(p.id, liite.id) : null,
+    linkit: { peruste: ep.perusteUrl(p.id, kieli), rakenne: ep.rakenneUrl(p.id, kieli) },
+    huomautukset: epNotes(p, kieli),
+    lahde: epLahde(p, kieli),
+  };
+}
+
+function tutkinnonPerusteTeksti(d) {
+  const lines = epHead(d.peruste);
+  const m = d.muodostuminen;
+  if (!m) {
+    lines.push("", "Perusteessa ei ole tutkinnon muodostumista.");
+  } else {
+    if (m.kuvaus) lines.push("", "Muodostumisen kuvaus:", cut(m.kuvaus, 2500));
+    lines.push("", `TUTKINNON MUODOSTUMINEN (${m.yksikko} = osaamispistettä)`, m.rakenne);
+    if (m.rajattu_pois.length) lines.push(`(Rajattu pois: ${m.rajattu_pois.join(", ")})`);
+    if (m.muut_suoritustavat.length) lines.push(`Muut suoritustavat: ${m.muut_suoritustavat.join(", ")}`);
+  }
   lines.push("");
-  if (liite?.id) lines.push(`Määräys (PDF): ${ep.liiteUrl(p.id, liite.id)}`);
-  lines.push(`Peruste ePerusteissa: ${ep.perusteUrl(p.id, kieli)}`, `Rakenne: ${ep.rakenneUrl(p.id, kieli)}`);
+  if (d.maarays_pdf) lines.push(`Määräys (PDF): ${d.maarays_pdf}`);
+  lines.push(`Peruste ePerusteissa: ${d.linkit.peruste}`, `Rakenne: ${d.linkit.rakenne}`);
   lines.push("Tutkinnon osien vaatimukset: tutkinnon_osaaminen (peruste ja tutkinnon osan nimi).");
-  lines.push(...epNotes(p, kieli), "", epSource(p, kieli));
+  lines.push("", ...d.huomautukset, "", epSourceTeksti(d));
   return clip(lines.join("\n"));
 }
 
@@ -3035,36 +3112,52 @@ function asemaText(o, allOa = []) {
   return out.join("; ");
 }
 
-function osaListText(p, st, osat, kieli, words) {
+function osaLuettelo(p, st, osat, kieli, words) {
   const unit = ep.unitOf(st);
   const keep = words.length ? osat.filter((o) => words.every((w) => o.nimi.toLowerCase().includes(w))) : osat;
   if (!keep.length) throw new UserError(`Hakusanalla ei löytynyt tutkinnon osia. Perusteessa on ${osat.length} tutkinnon osaa.`);
   const allOa = [...new Set(ep.osaamisalatOf(st, kieli).map((a) => a.nimi))];
-  const lines = [...epHead(p, kieli, null), "", `TUTKINNON OSAT (${keep.length}${words.length ? `/${osat.length}` : ""})`];
+  return {
+    tila: "luettelo",
+    peruste: epHeadData(p, kieli, null),
+    yksikko: unit,
+    hakusanalla_rajattu: words.length > 0,
+    osia_yhteensa: osat.length,
+    tutkinnon_osat: keep.map((o) => ({ nimi: o.nimi, laajuus: o.laajuus ?? null, ryhma: o.asemat[0]?.ryhma ?? "ammatilliset", asema: asemaText(o, allOa) })),
+    linkit: { peruste: ep.perusteUrl(p.id, kieli) },
+    huomautukset: epNotes(p, kieli),
+    lahde: epLahde(p, kieli),
+  };
+}
+
+function osaLuetteloTeksti(d) {
+  const unit = d.yksikko;
+  const keep = d.tutkinnon_osat;
+  const lines = [...epHead(d.peruste), "", `TUTKINNON OSAT (${keep.length}${d.hakusanalla_rajattu ? `/${d.osia_yhteensa}` : ""})`];
   for (const ryhma of ["ammatilliset", "yhteiset"]) {
-    const list = keep.filter((o) => (o.asemat[0]?.ryhma ?? "ammatilliset") === ryhma);
+    const list = keep.filter((o) => o.ryhma === ryhma);
     if (!list.length) continue;
     lines.push("", ryhma === "ammatilliset" ? "Ammatilliset tutkinnon osat:" : "Yhteiset tutkinnon osat:");
-    for (const o of list) lines.push(`- ${o.nimi}, ${fmtLaajuus(o.laajuus, unit)}: ${asemaText(o, allOa)}`);
+    for (const o of list) lines.push(`- ${o.nimi}, ${fmtLaajuus(o.laajuus, unit)}: ${o.asema}`);
   }
-  lines.push("", "Osan vaatimukset: tutkinnon_osaaminen (tutkinnon_osa = nimi).", `Peruste ePerusteissa: ${ep.perusteUrl(p.id, kieli)}`);
-  lines.push(...epNotes(p, kieli), "", epSource(p, kieli));
+  lines.push("", "Osan vaatimukset: tutkinnon_osaaminen (tutkinnon_osa = nimi).", `Peruste ePerusteissa: ${d.linkit.peruste}`);
+  lines.push("", ...d.huomautukset, "", epSourceTeksti(d));
   return clip(lines.join("\n"));
 }
 
-/** Tutkinnon osan sisältö: { lines, count, hits, hasArviointi }. */
+/** Tutkinnon osan sisältö: { osiot: [{ otsikko, rivit }], count, hits, hasArviointi }. */
 function osaContent(o, { kieli, words, arviointi }) {
-  const lines = [];
+  const osiot = [];
   let count = 0;
   let hits = 0;
   let hasArviointi = false;
   const add = (title, r) => {
     count += r.count;
     hits += r.hits;
-    if (r.lines.length) lines.push("", title, ...r.lines);
+    if (r.lines.length) osiot.push({ otsikko: title, rivit: r.lines });
   };
   const kuvaus = ep.htmlText(ep.L(o.kuvaus, kieli));
-  if (kuvaus && !words.length) lines.push("", "KUVAUS", cut(kuvaus, 3000));
+  if (kuvaus && !words.length) osiot.push({ otsikko: "KUVAUS", rivit: [cut(kuvaus, 3000)] });
 
   const av = o.ammattitaitovaatimukset2019;
   if (av && (av.kohdealueet?.length || av.vaatimukset?.length)) add("AMMATTITAITOVAATIMUKSET", ep.vaatimukset2019(av, { kieli, words }));
@@ -3112,14 +3205,14 @@ function osaContent(o, { kieli, words, arviointi }) {
     }
     count += c;
     hits += h;
-    if (block.length) lines.push("", `OSA-ALUE: ${name}`, ...block);
+    if (block.length) osiot.push({ otsikko: `OSA-ALUE: ${name}`, rivit: block });
   }
 
   const tavat = ep.htmlText(ep.L(o.ammattitaidonOsoittamistavat, kieli));
-  if (tavat && !words.length) lines.push("", "AMMATTITAIDON OSOITTAMISTAVAT", tavat);
+  if (tavat && !words.length) osiot.push({ otsikko: "AMMATTITAIDON OSOITTAMISTAVAT", rivit: [tavat] });
   for (const vt of o.vapaatTekstit ?? []) {
     const t = ep.htmlText(ep.L(vt.teksti, kieli));
-    if (t && !words.length) lines.push("", ep.L(vt.nimi, kieli).toUpperCase() || "LISÄTIETOA", t);
+    if (t && !words.length) osiot.push({ otsikko: ep.L(vt.nimi, kieli).toUpperCase() || "LISÄTIETOA", rivit: [t] });
   }
 
   const gen = o.geneerinenArviointiasteikko;
@@ -3127,14 +3220,35 @@ function osaContent(o, { kieli, words, arviointi }) {
   if (gen?.osaamistasonKriteerit?.length || old) hasArviointi = true;
   if (arviointi) {
     const al = [...(gen ? ep.geneerinenText(gen, { kieli, words }) : []), ...(old ? ep.arviointiText(old, { kieli, words }) : [])];
-    if (al.length) lines.push("", "ARVIOINTI", ...al);
+    if (al.length) osiot.push({ otsikko: "ARVIOINTI", rivit: al });
   }
-  return { lines, count, hits, hasArviointi };
+  return { osiot, count, hits, hasArviointi };
+}
+
+/** Osioiden teksti samoin kuin ennen: jokaisen osion edessä tyhjä rivi ja otsikko. */
+const osiotTekstiksi = (osiot) => osiot.flatMap((s) => ["", s.otsikko, ...s.rivit]).join("\n");
+
+/** Rajaa osiot rakenteiseen tulokseen: rivejä mukaan, kunnes teksti täyttäisi EP_MAX_TEXT-rajan. */
+function rajaaOsiot(osiot) {
+  if (osiotTekstiksi(osiot).length <= EP_MAX_TEXT) return { osiot, katkaistu: false };
+  const out = [];
+  let used = 0;
+  for (const s of osiot) {
+    const rivit = [];
+    used += 2 + s.otsikko.length;
+    for (const r of s.rivit) {
+      if (used + 1 + r.length > EP_MAX_TEXT) return { osiot: [...out, ...(rivit.length ? [{ otsikko: s.otsikko, rivit }] : [])], katkaistu: true };
+      rivit.push(r);
+      used += 1 + r.length;
+    }
+    out.push({ otsikko: s.otsikko, rivit });
+  }
+  return { osiot: out, katkaistu: true };
 }
 
 const htmlText = (obj, kieli) => ep.htmlText(ep.L(obj, kieli));
 
-async function tutkinnonOsaaminen(args) {
+async function tutkinnonOsaaminenData(args) {
   if (String(args.hakusana ?? "").length > 200) throw new UserError("Hakusana on liian pitkä (enintään 200 merkkiä).");
   const budget = newBudget(7);
   const kieli = epKieli(args.kieli);
@@ -3145,7 +3259,7 @@ async function tutkinnonOsaaminen(args) {
   const osat = ep.osatOf(st, kieli);
   const words = ep.searchWords(args.hakusana);
   const q = String(args.tutkinnon_osa ?? "").trim();
-  if (!q) return osaListText(p, st, osat, kieli, words);
+  if (!q) return osaLuettelo(p, st, osat, kieli, words);
 
   const f = q.toLowerCase().replace(/\s+/g, " ");
   let hits = osat.filter((o) => o.nimi.toLowerCase() === f || o.nimiFi.toLowerCase() === f);
@@ -3169,27 +3283,56 @@ async function tutkinnonOsaaminen(args) {
   if (!o) throw new UserError(`Tutkinnon osan "${osa.nimi}" tietoja ei saatu ePerusteista.`);
 
   const unit = ep.unitOf(st);
-  const laajuus = osa.laajuus ?? o.laajuus;
-  const lines = [
-    `${ep.L(o.nimi, kieli) || osa.nimi}${o.koodiArvo ? ` (tutkinnon osan koodi ${o.koodiArvo})` : ""}, ${fmtLaajuus(laajuus, unit)}`,
-    `Tutkinto: ${epName(p, kieli)} (${epType(p)}), peruste ${p.diaarinumero}: ${ep.status(p).text}`,
-    `Asema tutkinnossa: ${asemaText(osa, [...new Set(ep.osaamisalatOf(st, kieli).map((a) => a.nimi))])}`,
-  ];
-  if (kieli === "sv" && !o.nimi?.sv) lines.push("Ruotsinkielistä tekstiä ei ole kaikilta osin; puuttuvat kohdat näytetään suomeksi.");
   const c = osaContent(o, { kieli, words, arviointi: !!args.arviointi });
-  let body = c.lines.join("\n");
-  if (words.length) {
-    if (c.hits) lines.push(`Hakusana "${args.hakusana}": ${c.hits} ${c.hits === 1 ? "vaatimus tai tavoite" : "vaatimusta tai tavoitetta"} (${c.count}:stä).`);
-    else if (body.trim()) lines.push(`Hakusanalla "${args.hakusana}" ei löytynyt ammattitaitovaatimuksia (${c.count}); osumat ovat arviointikriteereissä.`);
-    else lines.push(`Hakusanalla "${args.hakusana}" ei löytynyt vaatimuksia${args.arviointi ? " eikä arviointikriteerejä" : ""} (tutkinnon osassa ${c.count} vaatimusta tai tavoitetta). Kokeile toista sanaa tai jätä hakusana pois.`);
+  const body = osiotTekstiksi(c.osiot);
+  const rajattu = rajaaOsiot(c.osiot);
+  const data = {
+    tila: "osa",
+    peruste: epHeadData(p, kieli, null),
+    tutkinnon_osa: {
+      nimi: ep.L(o.nimi, kieli) || osa.nimi,
+      koodi: o.koodiArvo ?? null,
+      laajuus: osa.laajuus ?? o.laajuus ?? null,
+      yksikko: unit,
+      asema: asemaText(osa, [...new Set(ep.osaamisalatOf(st, kieli).map((a) => a.nimi))]),
+    },
+    ruotsia_puuttuu: kieli === "sv" && !o.nimi?.sv,
+    haku: words.length ? { hakusana: String(args.hakusana), tulos: c.hits ? "osumia" : body.trim() ? "osumat_arvioinnissa" : "ei_osumia", osumia: c.hits, vaatimuksia: c.count } : null,
+    arviointi_pyydetty: !!args.arviointi,
+    arviointikriteerit_saatavilla: c.hasArviointi,
+    sisalto: rajattu.osiot,
+    katkaistu: rajattu.katkaistu,
+    linkit: { peruste: ep.perusteUrl(p.id, kieli), tutkinnon_osa: ep.osaUrl(p.id, osa.viiteId, kieli) },
+    huomautukset: epNotes(p, kieli),
+    lahde: epLahde(p, kieli),
+  };
+  if (rajattu.katkaistu) data[KAIKKI] = c.osiot;
+  return data;
+}
+
+function tutkinnonOsaaminenTeksti(d) {
+  if (d.tila === "luettelo") return osaLuetteloTeksti(d);
+  const os = d.tutkinnon_osa;
+  const lines = [
+    `${os.nimi}${os.koodi ? ` (tutkinnon osan koodi ${os.koodi})` : ""}, ${fmtLaajuus(os.laajuus, os.yksikko)}`,
+    `Tutkinto: ${d.peruste.nimi} (${d.peruste.tyyppi}), peruste ${d.peruste.diaarinumero}: ${d.peruste.tila_teksti}`,
+    `Asema tutkinnossa: ${os.asema}`,
+  ];
+  if (d.ruotsia_puuttuu) lines.push("Ruotsinkielistä tekstiä ei ole kaikilta osin; puuttuvat kohdat näytetään suomeksi.");
+  let body = osiotTekstiksi(d[KAIKKI] ?? d.sisalto);
+  const h = d.haku;
+  if (h) {
+    if (h.tulos === "osumia") lines.push(`Hakusana "${h.hakusana}": ${h.osumia} ${h.osumia === 1 ? "vaatimus tai tavoite" : "vaatimusta tai tavoitetta"} (${h.vaatimuksia}:stä).`);
+    else if (h.tulos === "osumat_arvioinnissa") lines.push(`Hakusanalla "${h.hakusana}" ei löytynyt ammattitaitovaatimuksia (${h.vaatimuksia}); osumat ovat arviointikriteereissä.`);
+    else lines.push(`Hakusanalla "${h.hakusana}" ei löytynyt vaatimuksia${d.arviointi_pyydetty ? " eikä arviointikriteerejä" : ""} (tutkinnon osassa ${h.vaatimuksia} vaatimusta tai tavoitetta). Kokeile toista sanaa tai jätä hakusana pois.`);
   }
   if (body.length > EP_MAX_TEXT) {
-    body = `${body.slice(0, EP_MAX_TEXT)}\n\n… Tuloste katkaistiin pituuden vuoksi. Rajaa hakusanalla (esim. osa-alueen nimi tai vaatimuksen sana)${args.arviointi ? " tai jätä arviointi pois" : ""}.`;
+    body = `${body.slice(0, EP_MAX_TEXT)}\n\n… Tuloste katkaistiin pituuden vuoksi. Rajaa hakusanalla (esim. osa-alueen nimi tai vaatimuksen sana)${d.arviointi_pyydetty ? " tai jätä arviointi pois" : ""}.`;
   }
   lines.push(body);
-  if (!args.arviointi && c.hasArviointi) lines.push("", "Arviointikriteerit (osaamistasot): pyydä arviointi: true.");
-  lines.push("", `Tutkinnon osa ePerusteissa: ${ep.osaUrl(p.id, osa.viiteId, kieli)}`);
-  lines.push(...epNotes(p, kieli), "", epSource(p, kieli));
+  if (!d.arviointi_pyydetty && d.arviointikriteerit_saatavilla) lines.push("", "Arviointikriteerit (osaamistasot): pyydä arviointi: true.");
+  lines.push("", `Tutkinnon osa ePerusteissa: ${d.linkit.tutkinnon_osa}`);
+  lines.push("", ...d.huomautukset, "", epSourceTeksti(d));
   return clip(lines.join("\n"));
 }
 
@@ -3375,9 +3518,6 @@ async function avoimetTyopaikat(args) {
 }
 
 const HANDLERS = {
-  hae_tutkintoja: haeTutkintoja,
-  tutkinnon_peruste: tutkinnonPeruste,
-  tutkinnon_osaaminen: tutkinnonOsaaminen,
   avoimet_tyopaikat: avoimetTyopaikat,
 };
 
@@ -3509,6 +3649,27 @@ const VT_RIVI = {
   saajat: { type: "number" },
   maksettu_eur: { type: "number" },
 };
+
+const EP_PERUSTE = {
+  type: "object",
+  properties: {
+    nimi: { type: "string" },
+    tyyppi: { type: "string", description: "perustutkinto, ammattitutkinto tai erikoisammattitutkinto." },
+    diaarinumero: { type: "string" },
+    tila: { type: "string", enum: ["tuleva", "voimassa", "siirtyma", "poistunut"] },
+    tila_teksti: { type: "string" },
+    paatospvm: { ...STR_NULL, description: "Päätöspäivä muodossa p.k.vvvv." },
+    laajuus: LUKU_TAI_NULL,
+    yksikko: { type: "string" },
+    kielet: { type: "array", items: { type: "string" } },
+    id: { anyOf: [{ type: "integer" }, { type: "string" }], description: "Perusteen id (ePerusteet)." },
+    osaamisalat: { type: "array", items: { type: "object", properties: { nimi: { type: "string" }, arvo: ARVO_NULL }, required: ["nimi"] } },
+    tutkintonimikkeet: { type: "array", items: { type: "string" } },
+    muut_perusteet: { type: "array", description: "Saman tutkinnon muut perusteet.", items: { type: "object", properties: { diaarinumero: { type: "string" }, tila_teksti: { type: "string" } }, required: ["diaarinumero", "tila_teksti"] } },
+  },
+  required: ["nimi", "tyyppi", "diaarinumero", "tila", "tila_teksti", "laajuus", "yksikko", "kielet", "id", "osaamisalat", "tutkintonimikkeet", "muut_perusteet"],
+};
+const EP_HUOMAUTUKSET = { type: "array", items: { type: "string" }, description: "Perusteen käyttöä koskevat varaukset; kerro ne vastauksessa." };
 
 const JAKSO = { type: "object", properties: { alkaa: { type: "string" }, paattyy: { type: "string" } }, required: ["alkaa", "paattyy"] };
 
@@ -4556,6 +4717,158 @@ const RAKENNE = {
         lahde: LAHDE_SKEEMA,
       },
       required: ["alue", "kuukausi", "tuen_tasot", "sukupuolet", "ikaryhmat", "sairausryhmat", "lahde"],
+    },
+  },
+  hae_tutkintoja: {
+    hae: haeTutkintojaData,
+    teksti: haeTutkintojaTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        hakusana: { type: "string" },
+        tyyppi: STR_NULL,
+        voimassaolo: STR_NULL,
+        yhteensa: { type: "integer", description: "Osuvia perusteita yhteensä." },
+        sivu: { type: "integer" },
+        sivuja: { type: "integer" },
+        seuraava: VALINNAINEN_SIVU,
+        tutkinnot: {
+          type: "array",
+          description: "Tämän sivun perusteet tutkinnoittain; uusin peruste ensin.",
+          items: {
+            type: "object",
+            properties: {
+              nimi: { type: "string" },
+              tyyppi: { type: "string" },
+              laajuus: LUKU_TAI_NULL,
+              yksikko: { type: "string" },
+              perusteet: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    diaarinumero: { type: "string", description: "tutkinnon_peruste- ja tutkinnon_osaaminen-työkaluille." },
+                    id: { anyOf: [{ type: "integer" }, { type: "string" }] },
+                    tila: { type: "string", enum: ["tuleva", "voimassa", "siirtyma", "poistunut"] },
+                    tila_teksti: { type: "string" },
+                    korvaa_uudemman: { ...STR_NULL, description: "Saman tutkinnon uudemman perusteen diaarinumero, jos sellainen on." },
+                    osaamisalat: { type: "array", items: { type: "string" } },
+                    osaamisalat_uusi_tai_muuttunut: { type: "boolean", description: "Osaamisalat poikkeavat edellisestä (uudemmasta) perusteesta; tekstitulosteessa lista näytetään vain silloin." },
+                    tutkintonimikkeet: { type: "array", items: { type: "string" } },
+                    tutkintonimikkeet_uusi_tai_muuttunut: { type: "boolean" },
+                    osuma: { ...STR_NULL, description: "Mihin hakusana osui, jos ei tutkinnon nimeen." },
+                    linkki: { type: "string" },
+                  },
+                  required: ["diaarinumero", "id", "tila", "tila_teksti", "korvaa_uudemman", "osaamisalat", "osaamisalat_uusi_tai_muuttunut", "tutkintonimikkeet", "tutkintonimikkeet_uusi_tai_muuttunut", "osuma", "linkki"],
+                },
+              },
+            },
+            required: ["nimi", "tyyppi", "laajuus", "yksikko", "perusteet"],
+          },
+        },
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["hakusana", "tyyppi", "voimassaolo", "yhteensa", "sivu", "sivuja", "seuraava", "tutkinnot", "lahde"],
+    },
+  },
+  tutkinnon_peruste: {
+    hae: tutkinnonPerusteData,
+    teksti: tutkinnonPerusteTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        peruste: EP_PERUSTE,
+        muodostuminen: {
+          anyOf: [
+            {
+              type: "object",
+              properties: {
+                yksikko: { type: "string" },
+                kuvaus: { ...STR_NULL, description: "Muodostumisen kuvaus, koko teksti (tekstitulosteessa lyhennetty)." },
+                rakenne: { type: "string", description: "Muodostumisen rakennepuu sisennettynä tekstinä; osaamisalarajaus huomioitu." },
+                rajattu_pois: { type: "array", items: { type: "string" }, description: "Osaamisalarajauksella pois jätetyt osaamisalat." },
+                muut_suoritustavat: { type: "array", items: { type: "string" } },
+              },
+              required: ["yksikko", "kuvaus", "rakenne", "rajattu_pois", "muut_suoritustavat"],
+            },
+            { type: "null" },
+          ],
+          description: "null: perusteessa ei ole tutkinnon muodostumista.",
+        },
+        maarays_pdf: STR_NULL,
+        linkit: { type: "object", properties: { peruste: { type: "string" }, rakenne: { type: "string" } }, required: ["peruste", "rakenne"] },
+        huomautukset: EP_HUOMAUTUKSET,
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["peruste", "muodostuminen", "maarays_pdf", "linkit", "huomautukset", "lahde"],
+    },
+  },
+  tutkinnon_osaaminen: {
+    hae: tutkinnonOsaaminenData,
+    teksti: tutkinnonOsaaminenTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        tila: { type: "string", enum: ["luettelo", "osa"], description: "luettelo: perusteen tutkinnon osat (tutkinnon_osa puuttui); osa: yhden tutkinnon osan sisältö." },
+        peruste: EP_PERUSTE,
+        yksikko: { type: "string", description: "Luettelo: laajuuden yksikkö." },
+        hakusanalla_rajattu: { type: "boolean", description: "Luettelo: hakusana rajasi osia." },
+        osia_yhteensa: { type: "integer", description: "Luettelo: perusteen tutkinnon osat ennen hakusanaa." },
+        tutkinnon_osat: {
+          type: "array",
+          description: "Luettelo: tutkinnon osat.",
+          items: {
+            type: "object",
+            properties: {
+              nimi: { type: "string" },
+              laajuus: LUKU_TAI_NULL,
+              ryhma: { type: "string", enum: ["ammatilliset", "yhteiset"] },
+              asema: { type: "string", description: "Pakollinen tai valinnainen (osaamisaloittain)." },
+            },
+            required: ["nimi", "laajuus", "ryhma", "asema"],
+          },
+        },
+        tutkinnon_osa: {
+          type: "object",
+          description: "Osa: tutkinnon osan perustiedot.",
+          properties: {
+            nimi: { type: "string" },
+            koodi: STR_NULL,
+            laajuus: LUKU_TAI_NULL,
+            yksikko: { type: "string" },
+            asema: { type: "string" },
+          },
+          required: ["nimi", "koodi", "laajuus", "yksikko", "asema"],
+        },
+        ruotsia_puuttuu: { type: "boolean", description: "Osa: ruotsinkielistä tekstiä ei ole kaikilta osin." },
+        haku: {
+          anyOf: [
+            {
+              type: "object",
+              properties: {
+                hakusana: { type: "string" },
+                tulos: { type: "string", enum: ["osumia", "osumat_arvioinnissa", "ei_osumia"] },
+                osumia: { type: "integer" },
+                vaatimuksia: { type: "integer", description: "Vaatimuksia ja tavoitteita tutkinnon osassa." },
+              },
+              required: ["hakusana", "tulos", "osumia", "vaatimuksia"],
+            },
+            { type: "null" },
+          ],
+        },
+        arviointi_pyydetty: { type: "boolean" },
+        arviointikriteerit_saatavilla: { type: "boolean", description: "Osa: arviointikriteerit (osaamistasot) saa arviointi: true -pyynnöllä." },
+        sisalto: {
+          type: "array",
+          description: "Osa: sisältö osioina (otsikko ja rivit). Rajattu tekstin pituusrajaan, ks. katkaistu.",
+          items: { type: "object", properties: { otsikko: { type: "string" }, rivit: { type: "array", items: { type: "string" } } }, required: ["otsikko", "rivit"] },
+        },
+        katkaistu: { type: "boolean", description: "Sisältö rajattu tekstin pituusrajaan; rajaa hakusanalla." },
+        linkit: { type: "object", properties: { peruste: { type: "string" }, tutkinnon_osa: { type: "string" } }, required: ["peruste"] },
+        huomautukset: EP_HUOMAUTUKSET,
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["tila", "peruste", "linkit", "huomautukset", "lahde"],
     },
   },
 };
