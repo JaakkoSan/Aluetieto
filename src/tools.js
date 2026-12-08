@@ -2994,7 +2994,7 @@ async function epResolve(input, kieli, budget) {
   if (!r) throw new UserError(`Perustetta "${q}" ei löytynyt ammatillisista tutkinnoista (perus-, ammatti- ja erikoisammattitutkinnot). Hae ensin hae_tutkintoja-työkalulla.`);
   if (r.ehdokkaat) {
     throw new UserError(
-      `Useita tutkintoja, tarkenna tutkinnon nimellä tai diaarinumerolla:\n${r.ehdokkaat.map((p) => `- ${epName(p, kieli)} (${epType(p)}), ${p.diaarinumero}`).join("\n")}`,
+      rajattuLuettelo("Useita tutkintoja, tarkenna tutkinnon nimellä tai diaarinumerolla:", r.ehdokkaat.map((p) => `${epName(p, kieli)} (${epType(p)}), ${p.diaarinumero}`), "Tarkenna nimellä tai diaarinumerolla."),
     );
   }
   if (!ep.TYPES[r.peruste.koulutustyyppi]) throw new UserError("Peruste ei ole ammatillinen tutkinto. Liitin kattaa vain ammatilliset perus-, ammatti- ja erikoisammattitutkinnot.");
@@ -3397,7 +3397,7 @@ async function avoimetTyopaikatData(args) {
     const o = tyonv.resolveOccupation(q, occVar);
     if (o.many) {
       throw new UserError(
-        `Ammatti "${q}" vastaa useaa ammattiryhmää. Valitse koodi:\n${o.many.map((x) => `- ${x.code} ${x.name}`).join("\n")}`,
+        rajattuLuettelo(`Ammatti "${q}" vastaa useaa ammattiryhmää. Valitse koodi:`, o.many.map((x) => `${x.code} ${x.name}`), "Anna AML 2010 -koodi."),
       );
     }
     if (o.error) {

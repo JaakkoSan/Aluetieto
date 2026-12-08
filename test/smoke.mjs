@@ -275,6 +275,10 @@ for (const [name, args, pred, maxFetch] of cases) {
     globalThis.fetch = orig;
     console.error = origErr;
   }
+  const eh = await tool("tutkinnon_peruste", { peruste: "ammattitutkinto" });
+  check(eh.isError && eh.text.length <= 500 && /diaarinumerolla\.$/.test(eh.text), "virheteksti: tutkintoehdokkaat rajataan 500 merkkiin ohjeella");
+  const am = await tool("avoimet_tyopaikat", { ammatti: ["asiantuntijat"] });
+  check(am.isError && am.text.length <= 500 && /AML 2010 -koodi\.$/.test(am.text), "virheteksti: ammattiryhmäehdokkaat rajataan 500 merkkiin ohjeella");
   const tt = await rpc("tools/call", { name: "ei_ole_olemassa", arguments: {} });
   check(tt.error?.code === -32602 && !tt.result, "tuntematon työkalu: JSON-RPC-virhe -32602 (runko 1.2.1)");
   const u = await tool("yrityksen_tiedot", { y_tunnus: "abc" });
