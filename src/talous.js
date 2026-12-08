@@ -129,7 +129,7 @@ async function fetchCsv(url, ttl) {
     } catch (e) {
       last = new HttpError(`EKP:n rajapintaan ei saatu yhteyttä: ${e?.message ?? e}`, 0);
     }
-    await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+    if (attempt < EKP_YRITYKSIA - 1) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
   }
   throw last;
 }
