@@ -307,7 +307,10 @@ for (const [name, args, pred, maxFetch] of cases) {
     "sote_indikaattorit",
     "sote_tilasto",
     "yhteisoverot",
-    "tilaston_rakenne"
+    "tilaston_rakenne",
+    "yrityksen_talous",
+    "kaupparekisteri_ilmoitukset",
+    "asiakastarkistus",
   ].sort();
   check(JSON.stringify(rakenteiset) === JSON.stringify(ODOTETUT_RAKENTEISET), `rakenteinen: outputSchema ${ODOTETUT_RAKENTEISET.length} työkalulla (${rakenteiset.join(", ")})`);
   check(!varoitukset.length, `rakenteinen: ei testitilan varoituksia${varoitukset.length ? ` (${varoitukset.join("; ")})` : ""}`);
@@ -444,6 +447,35 @@ for (const [name, args, pred, maxFetch] of cases) {
   check(!tr.isError && trs.taulukko === "vaerak/11rc" && ika.nimi === "Ikä" && ika.arvot.some((a) => a.koodi === "85-") && trs.lahde.linkki.endsWith("vaerak/11rc.px"), "rakenteinen: tilaston_rakenne");
   const tr2 = await kutsu("tilaston_rakenne", { taulukko: "vaerak/11rc", muuttuja: "Ikä", hakusana: "85" });
   check(!tr2.isError && tr2.structuredContent.muuttujat.length === 1 && tr2.structuredContent.muuttujat[0].naytto === "kaikki" && tr2.structuredContent.muuttujat[0].arvoja === tr2.structuredContent.muuttujat[0].arvot.length, "rakenteinen: tilaston_rakenne muuttuja ja hakusana");
+
+  // Erä 2 (v1.19.0): yrityksen_talous, kaupparekisteri_ilmoitukset, asiakastarkistus.
+  const ytl1 = await kutsu("yrityksen_talous", { y_tunnus: "0100379-9", tilikausi: "2024-12-31", kaikki_erat: true }, { DB: FAKE_DB });
+  const ytl1s = ytl1.structuredContent;
+  check(!ytl1.isError && ytl1s.nimi === "Asuntotekniikka Oy" && ytl1s.tilinpaatos.tila === "loytyi" && ytl1s.tilinpaatos.tuloslaskelma.some((r) => r.koodi === "x12" && r.selite.startsWith("netto") && typeof r.arvo === "number") && ytl1s.tilinpaatos.tase.length > 3 && ytl1s.tilinpaatos.kaikki_erat === true && ytl1s.verotiedot.tila === "ei_loytynyt" && ytl1s.verotiedot.ladatut_vuodet.join() === "2022,2023" && ytl1.content[0].text.includes("Muut taseen erät:"), "rakenteinen: yrityksen_talous tilinpäätös ja verotiedot");
+  const ytl2 = await kutsu("yrityksen_talous", { y_tunnus: "0112038-9" }, { DB: FAKE_DB });
+  const ytl2s = ytl2.structuredContent;
+  check(!ytl2.isError && ytl2s.verotiedot.tila === "loytyi" && ytl2s.verotiedot.vuodet.length === 2 && ytl2s.verotiedot.muutosverotus.length === 1 && ytl2.content[0].text.includes("Muutosverotus"), "rakenteinen: yrityksen_talous verotiedot (D1-korvike)");
+  const ytl3 = await kutsu("yrityksen_talous", { y_tunnus: "2474190-3" });
+  check(!ytl3.isError && ytl3.structuredContent.tilinpaatos.tila === "ei_digitaalista" && ytl3.structuredContent.verotiedot.tila === "ei_kytketty", "rakenteinen: yrityksen_talous ei tilinpäätöstä eikä kantaa");
+  const krk1 = await kutsu("kaupparekisteri_ilmoitukset", { y_tunnus: "0112038-9", asia: "hallitus", alkaen: "2020-01-01", asti: "2025-12-31" });
+  const krk1s = krk1.structuredContent;
+  check(!krk1.isError && krk1s.haku === "yritys" && krk1s.tila === "loytyi" && krk1s.yritys.nimi === "Nokia Oyj" && krk1s.ilmoitukset.length === krk1s.ilmoituksia_yhteensa && krk1s.ilmoitukset.every((n) => n.pvm >= "2020-01-01" && n.pvm <= "2025-12-31" && n.merkinnat.length <= 12) && krk1.content[0].text.includes(`: ${krk1s.ilmoituksia_yhteensa}.`), "rakenteinen: kaupparekisteri_ilmoitukset yrityksen ilmoitukset");
+  const krk2 = await kutsu("kaupparekisteri_ilmoitukset", { asia: "uudet yritykset", toimiala: "62100, 62010, 47", alkaen: "2026-11-01", asti: "2026-11-30" });
+  const krk2s = krk2.structuredContent;
+  check(!krk2.isError && krk2s.haku === "yleinen" && krk2s.kriteerit.toimialat.length === 3 && krk2s.toimialahaku.toimialoittain.length === 3 && krk2s.yritykset.length === krk2s.naytetty && krk2s.yritykset.every((y) => y.ilmoitukset.length <= 3) && krk2.content[0].text.includes("Toimialoittain:"), "rakenteinen: kaupparekisteri_ilmoitukset toimialahaku");
+  const krk3 = await kutsu("kaupparekisteri_ilmoitukset", { nimi: "Nokia", sivu: 2 });
+  const krk3s = krk3.structuredContent;
+  check(!krk3.isError && krk3s.sivu === 2 && krk3s.sivuja >= 2 && krk3s.yhteensa > 50 && krk3s.yritykset.length > 0 && krk3s.yritykset.length <= 50 && krk3s.toimialahaku === null, "rakenteinen: kaupparekisteri_ilmoitukset sivutus");
+  const krk4 = await kutsu("kaupparekisteri_ilmoitukset", { y_tunnus: "9999999-9" });
+  check(!krk4.isError && krk4.structuredContent.tila === "ei_loytynyt" && krk4.content[0].text.includes("ei löytynyt yritystä"), "rakenteinen: kaupparekisteri_ilmoitukset ei löytynyt");
+  const atk1 = await kutsu("asiakastarkistus", { y_tunnus: "0469852-2" });
+  const atk1s = atk1.structuredContent;
+  check(!atk1.isError && atk1s.tila === "loytyi" && atk1s.perustiedot.tilanteet.includes("konkurssissa") && atk1s.kaupparekisteri.riskimerkintoja > 0 && atk1s.havainnot.length > 0 && atk1.content[0].text.includes("HAVAINNOT"), "rakenteinen: asiakastarkistus konkurssissa oleva yritys");
+  const atk2 = await kutsu("asiakastarkistus", { y_tunnus: "0100379-9" }, { DB: FAKE_DB });
+  const atk2s = atk2.structuredContent;
+  check(!atk2.isError && atk2s.talous.tilinpaatos.tila === "loytyi" && typeof atk2s.talous.tilinpaatos.tilikauden_tulos === "number" && atk2s.talous.verotus.tila === "ei_tietoja" && atk2s.perustiedot.ennakkoperintarekisteri === true && atk2.content[0].text.includes("Digitaalinen tilinpäätös"), "rakenteinen: asiakastarkistus talous ja verotus");
+  const atk3 = await kutsu("asiakastarkistus", { y_tunnus: "9999999-9" });
+  check(!atk3.isError && atk3.structuredContent.tila === "ei_loytynyt" && atk3.content[0].text.includes("ei löytynyt yritystä"), "rakenteinen: asiakastarkistus ei löytynyt");
 }
 
 // Salainen polku: kun MCP_PATH_SECRET on asetettu, vain /mcp/<salaisuus> vastaa (sama kuin ennen runkoa).

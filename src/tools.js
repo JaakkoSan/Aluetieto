@@ -557,6 +557,9 @@ const RAKENTEISET = [
   "sote_tilasto",
   "yhteisoverot",
   "tilaston_rakenne",
+  "yrityksen_talous",
+  "kaupparekisteri_ilmoitukset",
+  "asiakastarkistus",
 ];
 export const TOOLS = MAARITTELYT.filter((t) => !RAKENTEISET.includes(t.name));
 
@@ -1499,20 +1502,31 @@ function signConvention(pl) {
   return { cost, fin, finKnown };
 }
 
-function finLine(code, cur, prev, sc = null, scPrev = null) {
+function talousRivi(code, cur, prev, sc = null, scPrev = null) {
   const factor = (conv) => (!conv ? 1 : COST_CODES.includes(code) ? conv.cost : code === "x12" ? conv.fin : 1);
   const a = cur[code];
   const b = prev[code];
   if (a === undefined && b === undefined) return null;
-  const base = mcLabel(code).replace(/\s*\+ \(-\)$/, "");
-  const label = code === "x12" && sc ? `${base} (netto, + = tuotto${sc.finKnown ? "" : "; etumerkki ilmoitetussa muodossa"})` : base;
-  return `- ${label}: ${a === undefined ? "–" : eur(a * factor(sc))}${b === undefined ? "" : ` (ed. ${eur(b * factor(scPrev ?? sc))})`}`;
+  const rivi = {
+    koodi: code,
+    nimi: mcLabel(code).replace(/\s*\+ \(-\)$/, ""),
+    arvo: a === undefined ? null : a * factor(sc),
+    edellinen: b === undefined ? null : b * factor(scPrev ?? sc),
+  };
+  if (code === "x12" && sc) rivi.selite = `netto, + = tuotto${sc.finKnown ? "" : "; etumerkki ilmoitetussa muodossa"}`;
+  return rivi;
 }
 
-async function yrityksenTalous(args, env) {
+function talousRiviTeksti(r) {
+  const label = r.selite ? `${r.nimi} (${r.selite})` : r.nimi;
+  return `- ${label}: ${r.arvo === null ? "–" : eur(r.arvo)}${r.edellinen === null ? "" : ` (ed. ${eur(r.edellinen)})`}`;
+}
+
+const PRH_FIN_LAHDE = { nimi: "Patentti- ja rekisterihallitus, digitaaliset tilinpäätöstiedot (avoin data, CC BY 4.0); nimikkeet SBR-taksonomiasta (Valtiokonttori)", linkki: "https://avoindata.prh.fi/" };
+
+async function yrityksenTalousData(args, env) {
   const budget = newBudget(10);
   const { id, name } = await resolveCompany(args, budget);
-  const out = [];
   const periods = await financialPeriods(id, budget).catch(() => null);
   let st = null;
   let date = null;
@@ -1523,40 +1537,81 @@ async function yrityksenTalous(args, env) {
   }
   const vero = env?.DB ? await veroForCompany(env.DB, id).catch(() => null) : null;
   const veroName = vero?.rows?.length ? vero.rows[vero.rows.length - 1].nimi : null;
-  out.push(`${st?.name ?? name ?? veroName ?? "Yritys"} (${id})`);
-  out.push("", "TILINPÄÄTÖS (PRH, digitaalinen tilinpäätös)");
+  const data = { y_tunnus: id, nimi: st?.name ?? name ?? veroName ?? "Yritys" };
+
+  const tp = {};
   if (!st) {
-    out.push(
-      periods === null
-        ? "PRH:n tilinpäätösrajapinta ei vastannut."
-        : "Yritykseltä ei ole digitaalista tilinpäätöstä PRH:n avoimessa datassa. Avoimessa datassa ovat vain iXBRL-muodossa ilmoitetut tilinpäätökset (tilikaudelta 2025 n. 12 000 yritystä); muut tilinpäätökset saa PRH:n Virre-palvelusta.",
-    );
+    tp.tila = periods === null ? "rajapinta_ei_vastannut" : "ei_digitaalista";
   } else {
-    out.push(`Tilikausi ${fmtDate(st.start)}–${fmtDate(st.end)}${periods.length > 1 ? `; muut tilikaudet: ${periods.filter((p) => p.date !== date).map((p) => fmtDate(p.date)).join(", ")}` : ""}.`);
+    tp.tila = "loytyi";
+    tp.tilikausi = { alkaa: st.start, paattyy: st.end };
+    tp.muut_tilikaudet = periods.length > 1 ? periods.filter((p) => p.date !== date).map((p) => p.date) : [];
     const { pl, bs } = st.cur;
     const ppl = st.prev.pl;
     const pbs = st.prev.bs;
     const sc = signConvention(pl);
     const scPrev = Object.keys(ppl).length ? signConvention(ppl) : sc;
-    const plLines = PL_MAIN.map((c) => finLine(c, pl, ppl, sc, scPrev)).filter(Boolean);
-    const bsLines = BS_MAIN.map((c) => finLine(c, bs, pbs)).filter(Boolean);
-    if (plLines.length) out.push("", "Tuloslaskelma (kulut positiivisina, suluissa edellinen tilikausi):", ...plLines);
-    if (bsLines.length) out.push("", "Tase:", ...bsLines);
-    const ratios = [];
-    const lvp = pct(pl.x689, pl.x673);
-    if (lvp) ratios.push(`liikevoitto-% ${lvp}`);
-    const oa = pct(bs.x376, bs.x481);
-    if (oa) ratios.push(`oman pääoman osuus vastattavista ${oa}`);
-    if (ratios.length) out.push("", `Laskettu: ${ratios.join(", ")} (yksinkertaistettu; virallisissa tunnusluvuissa oikaisut voivat muuttaa lukuja).`);
+    tp.tuloslaskelma = PL_MAIN.map((c) => talousRivi(c, pl, ppl, sc, scPrev)).filter(Boolean);
+    tp.tase = BS_MAIN.map((c) => talousRivi(c, bs, pbs)).filter(Boolean);
+    const lvp = pl.x689 !== undefined && pl.x673 ? (pl.x689 / pl.x673) * 100 : null;
+    const oa = bs.x376 !== undefined && bs.x481 ? (bs.x376 / bs.x481) * 100 : null;
+    tp.tunnusluvut = { liikevoitto_prosenttia: lvp, oman_paaoman_osuus_prosenttia: oa };
+    tp.kaikki_erat = !!args.kaikki_erat;
+    tp.muut_tuloslaskelman_erat = [];
+    tp.muut_taseen_erat = [];
     if (args.kaikki_erat) {
       const main = new Set([...PL_MAIN, ...BS_MAIN]);
-      const rest = (cur, prev, title) => {
+      const rest = (cur, prev) => {
         const codes = [...new Set([...Object.keys(cur), ...Object.keys(prev)])].filter((c) => !main.has(c));
-        if (!codes.length) return;
-        out.push("", title, ...codes.sort((a, b) => (mcLabel(a) < mcLabel(b) ? -1 : mcLabel(a) > mcLabel(b) ? 1 : 0)).map((c) => finLine(c, cur, prev)).filter(Boolean));
+        return codes.sort((a, b) => (mcLabel(a) < mcLabel(b) ? -1 : mcLabel(a) > mcLabel(b) ? 1 : 0)).map((c) => talousRivi(c, cur, prev)).filter(Boolean);
       };
-      rest(pl, ppl, "Muut tuloslaskelman erät (etumerkit ilmoitetussa muodossa, ne vaihtelevat ilmoittajittain):");
-      rest(bs, pbs, "Muut taseen erät:");
+      tp.muut_tuloslaskelman_erat = rest(pl, ppl);
+      tp.muut_taseen_erat = rest(bs, pbs);
+    }
+  }
+  data.tilinpaatos = tp;
+
+  const vt = {};
+  if (!env?.DB) {
+    vt.tila = "ei_kytketty";
+  } else {
+    const loaded = await veroLoaded(env.DB);
+    vt.ladatut_vuodet = loaded.map((l) => l.vuosi);
+    if (!loaded.length) vt.tila = "ei_ladattu";
+    else {
+      const { rows, changes } = vero ?? (await veroForCompany(env.DB, id));
+      vt.tila = rows.length ? "loytyi" : "ei_loytynyt";
+      vt.vuodet = rows.map((r) => ({ vuosi: r.vuosi, verotettava_tulo: r.tulo ?? null, verot: r.verot ?? null, palautus: r.palautus ?? null, jaannosvero: r.jaannos ?? null, kotikunta: r.kunta ?? null }));
+      vt.muutosverotus = rows.length ? changes.map((c) => ({ vuosi: c.vuosi, muutos: c.muutos, verotettava_tulo: c.tulo ?? null, verot: c.verot ?? null, palautus: c.palautus ?? null, jaannosvero: c.jaannos ?? null })) : [];
+    }
+  }
+  data.verotiedot = vt;
+  data.lahteet = [PRH_FIN_LAHDE, VERO_LAHDE];
+  data.lahde = { nimi: "Patentti- ja rekisterihallitus (digitaaliset tilinpäätökset), Verohallinto (yhteisöjen tuloverotuksen julkiset tiedot)", linkki: ytjWebUrl(id) };
+  return data;
+}
+
+function yrityksenTalousTeksti(d) {
+  const out = [`${d.nimi} (${d.y_tunnus})`];
+  out.push("", "TILINPÄÄTÖS (PRH, digitaalinen tilinpäätös)");
+  const tp = d.tilinpaatos;
+  if (tp.tila !== "loytyi") {
+    out.push(
+      tp.tila === "rajapinta_ei_vastannut"
+        ? "PRH:n tilinpäätösrajapinta ei vastannut."
+        : "Yritykseltä ei ole digitaalista tilinpäätöstä PRH:n avoimessa datassa. Avoimessa datassa ovat vain iXBRL-muodossa ilmoitetut tilinpäätökset (tilikaudelta 2025 n. 12 000 yritystä); muut tilinpäätökset saa PRH:n Virre-palvelusta.",
+    );
+  } else {
+    out.push(`Tilikausi ${fmtDate(tp.tilikausi.alkaa)}–${fmtDate(tp.tilikausi.paattyy)}${tp.muut_tilikaudet.length ? `; muut tilikaudet: ${tp.muut_tilikaudet.map(fmtDate).join(", ")}` : ""}.`);
+    if (tp.tuloslaskelma.length) out.push("", "Tuloslaskelma (kulut positiivisina, suluissa edellinen tilikausi):", ...tp.tuloslaskelma.map(talousRiviTeksti));
+    if (tp.tase.length) out.push("", "Tase:", ...tp.tase.map(talousRiviTeksti));
+    const ratios = [];
+    if (tp.tunnusluvut.liikevoitto_prosenttia !== null) ratios.push(`liikevoitto-% ${fmtDec(tp.tunnusluvut.liikevoitto_prosenttia, 1)} %`);
+    if (tp.tunnusluvut.oman_paaoman_osuus_prosenttia !== null) ratios.push(`oman pääoman osuus vastattavista ${fmtDec(tp.tunnusluvut.oman_paaoman_osuus_prosenttia, 1)} %`);
+    if (ratios.length) out.push("", `Laskettu: ${ratios.join(", ")} (yksinkertaistettu; virallisissa tunnusluvuissa oikaisut voivat muuttaa lukuja).`);
+    if (tp.kaikki_erat) {
+      if (tp.muut_tuloslaskelman_erat.length) out.push("", "Muut tuloslaskelman erät (etumerkit ilmoitetussa muodossa, ne vaihtelevat ilmoittajittain):", ...tp.muut_tuloslaskelman_erat.map(talousRiviTeksti));
+      if (tp.muut_taseen_erat.length) out.push("", "Muut taseen erät:", ...tp.muut_taseen_erat.map(talousRiviTeksti));
     } else {
       out.push("Kaikki erät: kaikki_erat: true.");
     }
@@ -1564,27 +1619,24 @@ async function yrityksenTalous(args, env) {
   }
 
   out.push("", "VEROTIEDOT (Verohallinto, yhteisöjen tuloverotuksen julkiset tiedot)");
-  if (!env?.DB) {
+  const vt = d.verotiedot;
+  if (vt.tila === "ei_kytketty") {
     out.push("Verotietokantaa ei ole kytketty.");
+  } else if (vt.tila === "ei_ladattu") {
+    out.push("Verotietoja ei ole vielä ladattu (ajastettu lataus hakee vuodet vähitellen).");
   } else {
-    const loaded = await veroLoaded(env.DB);
-    if (!loaded.length) {
-      out.push("Verotietoja ei ole vielä ladattu (ajastettu lataus hakee vuodet vähitellen).");
+    if (vt.tila === "ei_loytynyt") {
+      out.push(`Yhteisöä ei ole ladatuissa verotiedoissa (vuodet ${vt.ladatut_vuodet.join(", ")}).`);
     } else {
-      const { rows, changes } = vero ?? (await veroForCompany(env.DB, id));
-      if (!rows.length) {
-        out.push(`Yhteisöä ei ole ladatuissa verotiedoissa (vuodet ${loaded.map((l) => l.vuosi).join(", ")}).`);
-      } else {
-        for (const r of rows) {
-          out.push(`- ${r.vuosi}: verotettava tulo ${eur(r.tulo)}, maksuunpannut verot ${eur(r.verot)}, veronpalautus ${eur(r.palautus)}, jäännösvero ${eur(r.jaannos)} (kotikunta ${r.kunta ?? "?"})`);
-        }
-        if (changes.length) {
-          out.push("Muutosverotus (verotukseen tehdyt muutokset; tiedot julkisia verovuodesta 2022):");
-          for (const c of changes) out.push(`- ${c.vuosi} muutos ${c.muutos}: verotettava tulo ${eur(c.tulo)}, maksuunpannut verot ${eur(c.verot)}, veronpalautus ${eur(c.palautus)}, jäännösvero ${eur(c.jaannos)}`);
-        }
+      for (const r of vt.vuodet) {
+        out.push(`- ${r.vuosi}: verotettava tulo ${eur(r.verotettava_tulo)}, maksuunpannut verot ${eur(r.verot)}, veronpalautus ${eur(r.palautus)}, jäännösvero ${eur(r.jaannosvero)} (kotikunta ${r.kotikunta ?? "?"})`);
       }
-      out.push(VERO_SOURCE);
+      if (vt.muutosverotus.length) {
+        out.push("Muutosverotus (verotukseen tehdyt muutokset; tiedot julkisia verovuodesta 2022):");
+        for (const c of vt.muutosverotus) out.push(`- ${c.vuosi} muutos ${c.muutos}: verotettava tulo ${eur(c.verotettava_tulo)}, maksuunpannut verot ${eur(c.verot)}, veronpalautus ${eur(c.palautus)}, jäännösvero ${eur(c.jaannosvero)}`);
+      }
     }
+    out.push(VERO_SOURCE);
   }
   return clip(out.join("\n"));
 }
@@ -1932,10 +1984,21 @@ function uniqueNotices(c) {
   return [...byRecord.values()];
 }
 
-function noticeLine(n, maxEntries = 6) {
-  const entries = (n.entryCodes ?? []).map(entryText);
-  const shown = entries.slice(0, maxEntries).join(", ") + (entries.length > maxEntries ? ` (+${entries.length - maxEntries} muuta)` : "");
-  return `${fmtDate(n.registrationDate)} ${NOTICE_TYPES[n.typeOfRegistration] ?? n.typeOfRegistration ?? "ilmoitus"} (dnro ${n.recordNumber})${shown ? `: ${shown}` : ""}`;
+/** Ilmoitus rakenteena; merkintöjä enintään 12 (tekstin enimmäismäärä), merkintoja kertoo kokonaismäärän. */
+function ilmoitusData(n) {
+  const merkinnat = (n.entryCodes ?? []).map(entryText);
+  return {
+    pvm: n.registrationDate,
+    tyyppi: NOTICE_TYPES[n.typeOfRegistration] ?? n.typeOfRegistration ?? "ilmoitus",
+    diaarinumero: n.recordNumber,
+    merkinnat: merkinnat.slice(0, 12),
+    merkintoja: merkinnat.length,
+  };
+}
+
+function ilmoitusRivi(n, maxEntries = 6) {
+  const shown = n.merkinnat.slice(0, maxEntries).join(", ") + (n.merkintoja > maxEntries ? ` (+${n.merkintoja - maxEntries} muuta)` : "");
+  return `${fmtDate(n.pvm)} ${n.tyyppi} (dnro ${n.diaarinumero})${shown ? `: ${shown}` : ""}`;
 }
 
 function websiteOf(c) {
@@ -1957,16 +2020,29 @@ function resolveIndustries(input) {
   return out;
 }
 
-function companyHead(c) {
-  const id = c.businessId?.value;
+/** Yrityksen otsikkotiedot rakenteena (kaupparekisterin ilmoitukset, asiakastarkistus). */
+function yritysOtsikkoData(c) {
   const a = address(c);
   const bl = businessLine(c);
-  const bits = [companyForm(c), a?.text?.split(", ").at(-1), bl ? `${bl.code} ${bl.name}` : null].filter(Boolean);
-  const st = isActive(c) ? null : statusText(c);
-  return `${currentName(c)} (${id})${bits.length ? `, ${bits.join(" · ")}` : ""}${st ? ` [${st}]` : ""}`;
+  const o = {
+    nimi: currentName(c),
+    y_tunnus: c.businessId?.value,
+    yritysmuoto: companyForm(c) ?? null,
+    postitoimipaikka: a?.text?.split(", ").at(-1) ?? null,
+    toimiala: bl ? { koodi: bl.code, nimi: bl.name } : null,
+    tila: isActive(c) ? null : statusText(c),
+  };
+  return o;
 }
 
-async function kaupparekisteriIlmoitukset(args) {
+function companyHead(y) {
+  const bits = [y.yritysmuoto, y.postitoimipaikka, y.toimiala ? `${y.toimiala.koodi} ${y.toimiala.nimi}` : null].filter(Boolean);
+  return `${y.nimi} (${y.y_tunnus})${bits.length ? `, ${bits.join(" · ")}` : ""}${y.tila ? ` [${y.tila}]` : ""}`;
+}
+
+const KREK_LAHDE = { nimi: "Patentti- ja rekisterihallitus, kaupparekisterin rekisteröidyt ilmoitukset (avoin data, CC BY 4.0)", linkki: "https://avoindata.prh.fi/" };
+
+async function kaupparekisteriIlmoituksetData(args) {
   const budget = newBudget(KREK_SCAN_PAGES + 5);
   const start = isoDate(args.alkaen, "alkaen");
   const end = isoDate(args.asti, "asti");
@@ -1982,24 +2058,32 @@ async function kaupparekisteriIlmoitukset(args) {
     if (!ntype) throw new UserError(`Ilmoitustyyppiä "${args.ilmoitustyyppi}" ei tunnistettu. Vaihtoehdot: ${Object.values(NOTICE_TYPES).join(", ")}.`);
   }
   const type = ntype ?? topic?.type ?? null;
+  // Hakuehdot: ilmoitustyyppi näytetään erikseen vain, ellei asia jo määrää tyyppiä.
+  const kriteeriAsia = topic ? topic.label : null;
+  const kriteeriTyyppi = type && !topic?.type ? NOTICE_TYPES[type] ?? null : null;
 
   // Yksi yritys: kaikki ilmoitukset uusimmasta alkaen.
   const id = String(args.y_tunnus ?? "").trim();
   if (id) {
     if (!/^\d{7}-\d$/.test(id)) throw new UserError("Anna y-tunnus muodossa 1234567-8.");
     const c = await companyNotices(id, budget);
-    if (!c) return `Y-tunnuksella ${id} ei löytynyt yritystä kaupparekisterin ilmoituksista. Toiminimet ja yhdistykset eivät ole tässä aineistossa.`;
+    if (!c) return { haku: "yritys", tila: "ei_loytynyt", y_tunnus: id, lahde: KREK_LAHDE };
     let list = uniqueNotices(c).sort((x, y) => (x.registrationDate < y.registrationDate ? 1 : x.registrationDate > y.registrationDate ? -1 : 0));
     if (start) list = list.filter((n) => n.registrationDate >= start);
     if (end) list = list.filter((n) => n.registrationDate <= end);
     if (type) list = list.filter((n) => n.typeOfRegistration === type);
     if (topic) list = list.filter((n) => (n.entryCodes ?? []).includes(topic.entryCode));
-    const out = [companyHead(c), ""];
-    const filt = [topic && topic.label, type && !topic?.type && NOTICE_TYPES[type], (start || end) && `${start ? fmtDate(start) : ""}–${end ? fmtDate(end) : ""}`].filter(Boolean).join(", ");
-    out.push(`Rekisteröidyt ilmoitukset${filt ? ` (${filt})` : ""}: ${list.length}${list.length > KREK_MAX_LIST ? `, näytetään ${KREK_MAX_LIST} uusinta` : ""}.`);
-    for (const n of list.slice(0, KREK_MAX_LIST)) out.push(`- ${noticeLine(n, 12)}`);
-    out.push("", `Yrityksen perustiedot: ${ytjWebUrl(id)}`, "Aineistossa ovat ilmoituksen päivä, diaarinumero, tyyppi ja rekisteröidyt asiat, ei ilmoituksen tekstiä. Tarkemmat tiedot ja asiakirjat ovat PRH:n Virre-tietopalvelussa.", KREK_SOURCE);
-    return clip(out.join("\n"));
+    return {
+      haku: "yritys",
+      tila: "loytyi",
+      y_tunnus: id,
+      yritys: yritysOtsikkoData(c),
+      rajaus: { asia: kriteeriAsia, ilmoitustyyppi: kriteeriTyyppi, alkaen: start, asti: end },
+      ilmoituksia_yhteensa: list.length,
+      ilmoitukset: list.slice(0, KREK_MAX_LIST).map(ilmoitusData),
+      katkaistu: list.length > KREK_MAX_LIST,
+      lahde: { ...KREK_LAHDE, linkki: ytjWebUrl(id) },
+    };
   }
 
   const name = String(args.nimi ?? "").trim();
@@ -2074,41 +2158,92 @@ async function kaupparekisteriIlmoitukset(args) {
   const latest = (c) => (c.publicNotices ?? []).reduce((m, n) => (n.registrationDate > m ? n.registrationDate : m), "");
   companies.sort((a, b) => (latest(a) < latest(b) ? 1 : latest(a) > latest(b) ? -1 : 0));
 
+  const data = {
+    haku: "yleinen",
+    tila: companies.length ? "loytyi" : "ei_tuloksia",
+    kriteerit: {
+      asia: kriteeriAsia,
+      ilmoitustyyppi: kriteeriTyyppi,
+      nimi: name || null,
+      postitoimipaikka: location || null,
+      yritysmuoto: form || null,
+      toimialat: ind ? ind.map((i) => ({ koodi: i.code, nimi: i.name ?? null })) : [],
+      alkaen: from || null,
+      asti: to || null,
+    },
+    yhteensa: total,
+    sivu: ind ? 1 : page,
+    sivuja: ind ? 1 : Math.ceil(total / PAGE_SIZE),
+    seuraava: !ind && page < Math.ceil(total / PAGE_SIZE) ? page + 1 : null,
+    toimialahaku: null,
+    yrityksia_listassa: companies.length,
+  };
+  if (ind) {
+    data.toimialahaku = {
+      kayty_lapi: scanned,
+      puuttuvia_sivuja: missingPages,
+      ylittaa_haun_rajan: total > KREK_SCAN_PAGES * PAGE_SIZE,
+      toimialoittain: ind.length > 1 ? ind.map((i) => ({ koodi: i.code, yrityksia: companies.filter((c) => String(c.mainBusinessLine?.type ?? "").startsWith(i.code)).length })) : [],
+    };
+  }
+  const shown = ind ? KREK_MAX_SHOWN : PAGE_SIZE;
+  data.yritykset = companies.slice(0, shown).map((c) => ({
+    ...yritysOtsikkoData(c),
+    kotisivu: websiteOf(c),
+    ilmoitukset: uniqueNotices(c).sort((x, y) => (x.registrationDate < y.registrationDate ? 1 : -1)).slice(0, 3).map(ilmoitusData),
+  }));
+  data.katkaistu = ind ? companies.length > shown : false;
+  data.naytetty = data.yritykset.length;
+  data.lahde = KREK_LAHDE;
+  return data;
+}
+
+function kaupparekisteriIlmoituksetTeksti(d) {
+  if (d.tila === "ei_loytynyt" && d.haku === "yritys") return `Y-tunnuksella ${d.y_tunnus} ei löytynyt yritystä kaupparekisterin ilmoituksista. Toiminimet ja yhdistykset eivät ole tässä aineistossa.`;
+  if (d.haku === "yritys") {
+    const out = [companyHead(d.yritys), ""];
+    const r = d.rajaus;
+    const filt = [r.asia, r.ilmoitustyyppi, (r.alkaen || r.asti) && `${r.alkaen ? fmtDate(r.alkaen) : ""}–${r.asti ? fmtDate(r.asti) : ""}`].filter(Boolean).join(", ");
+    out.push(`Rekisteröidyt ilmoitukset${filt ? ` (${filt})` : ""}: ${d.ilmoituksia_yhteensa}${d.katkaistu ? `, näytetään ${KREK_MAX_LIST} uusinta` : ""}.`);
+    for (const n of d.ilmoitukset) out.push(`- ${ilmoitusRivi(n, 12)}`);
+    out.push("", `Yrityksen perustiedot: ${ytjWebUrl(d.y_tunnus)}`, "Aineistossa ovat ilmoituksen päivä, diaarinumero, tyyppi ja rekisteröidyt asiat, ei ilmoituksen tekstiä. Tarkemmat tiedot ja asiakirjat ovat PRH:n Virre-tietopalvelussa.", KREK_SOURCE);
+    return clip(out.join("\n"));
+  }
+
+  const k = d.kriteerit;
+  const ind = k.toimialat.length ? k.toimialat : null;
   const crit = [
-    topic && topic.label,
-    type && !topic?.type && `ilmoitustyyppi ${NOTICE_TYPES[type]}`,
-    name && `nimi "${name}"`,
-    location && `postitoimipaikka ${location}`,
-    form && `yritysmuoto ${form}`,
-    ind && `${ind.length > 1 ? "toimialat" : "toimiala"} ${ind.map((i) => `${i.code}${i.name ? ` ${i.name}` : ""}`).join("; ")}`,
-    (from || to) && `ilmoitukset ${from ? fmtDate(from) : ""}–${to ? fmtDate(to) : fmtDate(new Date().toISOString())}`,
+    k.asia,
+    k.ilmoitustyyppi && `ilmoitustyyppi ${k.ilmoitustyyppi}`,
+    k.nimi && `nimi "${k.nimi}"`,
+    k.postitoimipaikka && `postitoimipaikka ${k.postitoimipaikka}`,
+    k.yritysmuoto && `yritysmuoto ${k.yritysmuoto}`,
+    ind && `${ind.length > 1 ? "toimialat" : "toimiala"} ${ind.map((i) => `${i.koodi}${i.nimi ? ` ${i.nimi}` : ""}`).join("; ")}`,
+    (k.alkaen || k.asti) && `ilmoitukset ${k.alkaen ? fmtDate(k.alkaen) : ""}–${k.asti ? fmtDate(k.asti) : fmtDate(new Date().toISOString())}`,
   ].filter(Boolean);
   const out = [`Kaupparekisterin ilmoitukset: ${crit.join(", ")}.`];
   if (ind) {
-    out.push(`Ehtoihin osuu ${nf.format(total)} yritystä; niistä käytiin läpi ${nf.format(scanned)}${total > KREK_SCAN_PAGES * PAGE_SIZE ? ` (enintään ${nf.format(KREK_SCAN_PAGES * PAGE_SIZE)}; loput jäivät tarkistamatta, rajaa aikaväliä tai paikkakuntaa)` : missingPages ? "" : " eli kaikki"}, ja ${ind.length > 1 ? "toimialoihin" : "toimialaan"} osuu ${companies.length}.`);
-    if (missingPages) out.push(`HUOM: PRH:n rajapinta rajoitti hakuja, joten ${missingPages} tulossivua (${PAGE_SIZE} yritystä sivulla) jäi hakematta. Lista on vajaa; yritä hetken päästä uudelleen tai lyhennä aikaväliä.`);
-    if (ind.length > 1 && companies.length) {
-      const per = ind.map((i) => `${i.code}: ${companies.filter((c) => String(c.mainBusinessLine?.type ?? "").startsWith(i.code)).length}`);
-      out.push(`Toimialoittain: ${per.join(", ")}.`);
+    const t = d.toimialahaku;
+    out.push(`Ehtoihin osuu ${nf.format(d.yhteensa)} yritystä; niistä käytiin läpi ${nf.format(t.kayty_lapi)}${t.ylittaa_haun_rajan ? ` (enintään ${nf.format(KREK_SCAN_PAGES * PAGE_SIZE)}; loput jäivät tarkistamatta, rajaa aikaväliä tai paikkakuntaa)` : t.puuttuvia_sivuja ? "" : " eli kaikki"}, ja ${ind.length > 1 ? "toimialoihin" : "toimialaan"} osuu ${d.yrityksia_listassa}.`);
+    if (t.puuttuvia_sivuja) out.push(`HUOM: PRH:n rajapinta rajoitti hakuja, joten ${t.puuttuvia_sivuja} tulossivua (${PAGE_SIZE} yritystä sivulla) jäi hakematta. Lista on vajaa; yritä hetken päästä uudelleen tai lyhennä aikaväliä.`);
+    if (ind.length > 1 && d.yrityksia_listassa) {
+      out.push(`Toimialoittain: ${t.toimialoittain.map((i) => `${i.koodi}: ${i.yrityksia}`).join(", ")}.`);
     }
   } else {
-    const pages = Math.ceil(total / PAGE_SIZE);
-    out.push(`${nf.format(total)} ${total === 1 ? "yritys" : "yritystä"}${pages > 1 ? `, sivu ${page}/${pages} (${PAGE_SIZE} yritystä sivulla)` : ""}.`);
+    out.push(`${nf.format(d.yhteensa)} ${d.yhteensa === 1 ? "yritys" : "yritystä"}${d.sivuja > 1 ? `, sivu ${d.sivu}/${d.sivuja} (${PAGE_SIZE} yritystä sivulla)` : ""}.`);
   }
-  if (!companies.length) {
+  if (!d.yrityksia_listassa) {
     out.push("", "Ei tuloksia.", KREK_SOURCE);
     return out.join("\n");
   }
   out.push("");
-  const shown = ind ? KREK_MAX_SHOWN : PAGE_SIZE;
-  for (const c of companies.slice(0, shown)) {
+  for (const c of d.yritykset) {
     out.push(`- ${companyHead(c)}`);
-    const web = websiteOf(c);
-    if (web) out.push(`  Kotisivu: ${web}`);
-    for (const n of uniqueNotices(c).sort((x, y) => (x.registrationDate < y.registrationDate ? 1 : -1)).slice(0, 3)) out.push(`  ${noticeLine(n)}`);
+    if (c.kotisivu) out.push(`  Kotisivu: ${c.kotisivu}`);
+    for (const n of c.ilmoitukset) out.push(`  ${ilmoitusRivi(n)}`);
   }
-  if (ind && companies.length > shown) out.push("", `Näytetään ${shown} uusinta ${companies.length} yrityksestä; rajaa aikaväliä tai paikkakuntaa.`);
-  if (!ind && page < Math.ceil(total / PAGE_SIZE)) out.push("", `Lisää tuloksia: sivu ${page + 1}.`);
+  if (ind && d.katkaistu) out.push("", `Näytetään ${d.naytetty} uusinta ${d.yrityksia_listassa} yrityksestä; rajaa aikaväliä tai paikkakuntaa.`);
+  if (d.seuraava) out.push("", `Lisää tuloksia: sivu ${d.seuraava}.`);
   out.push(
     "",
     "Postitoimipaikka on yrityksen osoitteen postitoimipaikka, ei välttämättä kotikunta. Yritykset ovat sivun sisällä uusimman ilmoituksen mukaan. Aineistossa ovat ilmoituksen päivä, diaarinumero, tyyppi ja rekisteröidyt asiat, ei ilmoituksen tekstiä. Toiminimet eivät ole kaupparekisterin avoimessa datassa.",
@@ -2230,7 +2365,9 @@ function yearsSince(iso) {
   return (Date.now() - t) / (365.25 * 86400_000);
 }
 
-async function asiakastarkistus(args, env) {
+const ASIAKAS_LAHDE_NIMI = "Patentti- ja rekisterihallitus (YTJ, kaupparekisterin ilmoitukset, digitaaliset tilinpäätökset), Verohallinto (yhteisöjen tuloverotuksen julkiset tiedot)";
+
+async function asiakastarkistusData(args, env) {
   const budget = newBudget(12);
   const { id } = await resolveCompany(args, budget);
   const [ytj, krek, periods, vero] = await Promise.all([
@@ -2239,22 +2376,27 @@ async function asiakastarkistus(args, env) {
     financialPeriods(id, budget).catch(() => null),
     env?.DB ? veroForCompany(env.DB, id).catch(() => null) : Promise.resolve(null),
   ]);
-  if (!ytj && !krek) {
-    return `Y-tunnuksella ${id} ei löytynyt yritystä YTJ:n avoimesta datasta. Toiminimet (yksityiset elinkeinonharjoittajat) eivät ole avoimessa datassa; tarkista ne YTJ:n verkkopalvelusta: ${ytjWebUrl(id)}`;
-  }
+  const lahde = { nimi: ASIAKAS_LAHDE_NIMI, linkki: ytjWebUrl(id) };
+  if (!ytj && !krek) return { tila: "ei_loytynyt", y_tunnus: id, lahde };
   const c = ytj ?? krek;
-  const out = [`Asiakastarkistus: ${currentName(c)} (${id})`, ""];
   const notes = [];
 
   // Perustiedot
   const age = yearsSince(c.registrationDate);
   const bl = businessLine(c);
-  out.push("PERUSTIEDOT (YTJ)");
-  out.push(`- Tila: ${statusText(c)}${situations(c).length ? `, ${situations(c).join(", ")}` : ""}`);
-  out.push(`- Yritysmuoto: ${companyForm(c) ?? "–"}; päätoimiala: ${bl ? `${bl.code} ${bl.name}` : "–"}`);
-  out.push(`- Rekisteröity: ${fmtDate(c.registrationDate)}${age !== null ? ` (${age < 1 ? `${Math.round(age * 12)} kk` : `${fmtDec(age, 1)} v`} sitten)` : ""}`);
   const a = address(c);
-  if (a?.text) out.push(`- Osoite: ${a.text}`);
+  const perus = {
+    tila: statusText(c),
+    tilanteet: situations(c),
+    yritysmuoto: companyForm(c) ?? null,
+    toimiala: bl ? { koodi: bl.code, nimi: bl.name } : null,
+    rekisteroity: c.registrationDate ?? null,
+    ika_vuosina: age,
+    osoite: a?.text ?? null,
+    ennakkoperintarekisteri: null,
+    arvonlisaverovelvollinen: null,
+    tyonantajarekisteri: null,
+  };
   if (!isActive(c)) notes.push(`Yritys ei ole toimiva YTJ:n mukaan (${statusText(c)}).`);
   if (situations(c).length) notes.push(`YTJ:ssä yrityksen tilanne: ${situations(c).join(", ")}.`);
   if (age !== null && age < 1) notes.push("Yritys on alle vuoden vanha, joten tilinpäätös- ja verotietoja ei välttämättä vielä ole.");
@@ -2263,50 +2405,106 @@ async function asiakastarkistus(args, env) {
     const regs = registers(ytj);
     // registers() palauttaa vain voimassa olevat merkinnät (päättymispäivä puuttuu tai on tulevaisuudessa).
     const has = (re) => regs.some((r) => re.test(r.text));
-    out.push(`- Ennakkoperintärekisteri: ${has(/Ennakkoperintä/) ? "kyllä" : "ei"}; arvonlisäverovelvollinen: ${has(/Arvonlisävero/) ? "kyllä" : "ei"}; työnantajarekisteri: ${has(/Työnantaja/) ? "kyllä" : "ei"}`);
+    perus.ennakkoperintarekisteri = has(/Ennakkoperintä/);
+    perus.arvonlisaverovelvollinen = has(/Arvonlisävero/);
+    perus.tyonantajarekisteri = has(/Työnantaja/);
   }
 
   // Kaupparekisterin merkinnät
-  out.push("", "KAUPPAREKISTERIN MERKINNÄT (PRH)");
-  if (krek === undefined) out.push("- Ilmoitustietoja ei saatu.");
-  else if (!krek) out.push("- Ei kaupparekisterin ilmoituksia avoimessa datassa.");
+  const kr = {};
+  if (krek === undefined) kr.tila = "ei_saatu";
+  else if (!krek) kr.tila = "ei_ilmoituksia";
   else {
+    kr.tila = "loytyi";
     const list = uniqueNotices(krek).sort((x, y) => (x.registrationDate < y.registrationDate ? 1 : -1));
     const risk = list.filter((n) => (n.entryCodes ?? []).some((e) => RISK_CODES.includes(e)));
-    if (risk.length) {
-      for (const n of risk.slice(0, 10)) out.push(`- ${noticeLine(n, 8)}`);
-      notes.push(`Kaupparekisterissä on ${risk.length} merkintää konkurssista, saneerauksesta, selvitystilasta, purkautumisesta tai poistosta (uusin ${fmtDate(risk[0].registrationDate)}).`);
-    } else out.push("- Ei konkurssi-, saneeraus-, selvitystila-, purkautumis- tai poistomerkintöjä.");
+    kr.riskimerkintoja = risk.length;
+    kr.riskimerkinnat = risk.slice(0, 10).map(ilmoitusData);
+    if (risk.length) notes.push(`Kaupparekisterissä on ${risk.length} merkintää konkurssista, saneerauksesta, selvitystilasta, purkautumisesta tai poistosta (uusin ${fmtDate(risk[0].registrationDate)}).`);
     const ta = list.find((n) => n.typeOfRegistration === "TA" || (n.entryCodes ?? []).includes("TASE"));
-    out.push(`- Viimeisin tilinpäätös rekisteröity: ${ta ? fmtDate(ta.registrationDate) : "ei tilinpäätösilmoituksia"}`);
+    kr.viimeisin_tilinpaatos_rekisteroity = ta ? ta.registrationDate ?? null : null;
+    kr.tilinpaatosilmoituksia = !!ta;
     if (!ta && age !== null && age > 2) notes.push("Kaupparekisteriin ei ole rekisteröity tilinpäätöstä, vaikka yritys on yli 2 vuotta vanha.");
     else if (ta && yearsSince(ta.registrationDate) > 2) notes.push(`Viimeisin rekisteröity tilinpäätös on yli 2 vuoden takaa (${fmtDate(ta.registrationDate)}).`);
   }
 
   // Talous
-  out.push("", "TALOUS");
   let st = null;
   if (periods?.length) st = await financialStatement(id, periods[0].date).catch(() => null);
+  const talous = {};
   if (st) {
     const { pl, bs } = st.cur;
     const flip = (bs.x481 ?? 0) < 0 ? -1 : 1;
     const eq = bs.x376 !== undefined ? bs.x376 * flip : undefined;
     const tot = bs.x481 !== undefined ? bs.x481 * flip : undefined;
-    const parts = [
-      pl.x673 !== undefined ? `liikevaihto ${eur(pl.x673)}` : "liikevaihtoa ei ilmoitettu",
-      pl.x740 !== undefined ? `tilikauden tulos ${eur(pl.x740)}` : null,
-      eq !== undefined ? `oma pääoma ${eur(eq)}${tot ? ` (${fmtDec((eq / tot) * 100, 1)} % vastattavista)` : ""}` : null,
-    ].filter(Boolean);
-    out.push(`- Digitaalinen tilinpäätös, tilikausi ${fmtDate(st.start)}–${fmtDate(st.end)}: ${parts.join(", ")}`);
+    talous.tilinpaatos = {
+      tila: "loytyi",
+      tilikausi: { alkaa: st.start, paattyy: st.end },
+      liikevaihto: pl.x673 ?? null,
+      tilikauden_tulos: pl.x740 ?? null,
+      oma_paaoma: eq ?? null,
+      oman_paaoman_osuus_prosenttia: eq !== undefined && tot ? (eq / tot) * 100 : null,
+    };
     if (eq !== undefined && eq < 0) notes.push(`Oma pääoma on negatiivinen (${eur(eq)}) tilikauden ${fmtDate(st.end)} tilinpäätöksessä.`);
-  } else out.push(`- Ei digitaalista tilinpäätöstä PRH:n avoimessa datassa${periods === null ? " (rajapinta ei vastannut)" : ""}. Tilinpäätöksen saa PRH:n Virre-palvelusta.`);
+  } else talous.tilinpaatos = { tila: "ei_loytynyt", rajapinta_ei_vastannut: periods === null };
   const vr = vero?.rows?.length ? vero.rows[vero.rows.length - 1] : null;
-  if (vr) out.push(`- Yhteisöverotus ${vr.vuosi}: verotettava tulo ${eur(vr.tulo)}, maksuunpannut verot ${eur(vr.verot)}${vr.jaannos ? `, jäännösvero ${eur(vr.jaannos)}` : ""}`);
-  else if (env?.DB) out.push("- Ei yhteisöverotuksen julkisia tietoja ladatuilta vuosilta.");
+  if (vr) talous.verotus = { tila: "loytyi", vuosi: vr.vuosi, verotettava_tulo: vr.tulo ?? null, verot: vr.verot ?? null, jaannosvero: vr.jaannos ?? null };
+  else talous.verotus = { tila: env?.DB ? "ei_tietoja" : "ei_kytketty" };
 
-  // Yhteenveto
+  return {
+    tila: "loytyi",
+    y_tunnus: id,
+    nimi: currentName(c),
+    perustiedot: perus,
+    kaupparekisteri: kr,
+    talous,
+    havainnot: notes,
+    lahde,
+  };
+}
+
+function asiakastarkistusTeksti(d) {
+  const id = d.y_tunnus;
+  if (d.tila === "ei_loytynyt") {
+    return `Y-tunnuksella ${id} ei löytynyt yritystä YTJ:n avoimesta datasta. Toiminimet (yksityiset elinkeinonharjoittajat) eivät ole avoimessa datassa; tarkista ne YTJ:n verkkopalvelusta: ${ytjWebUrl(id)}`;
+  }
+  const out = [`Asiakastarkistus: ${d.nimi} (${id})`, ""];
+  const p = d.perustiedot;
+  out.push("PERUSTIEDOT (YTJ)");
+  out.push(`- Tila: ${p.tila}${p.tilanteet.length ? `, ${p.tilanteet.join(", ")}` : ""}`);
+  out.push(`- Yritysmuoto: ${p.yritysmuoto ?? "–"}; päätoimiala: ${p.toimiala ? `${p.toimiala.koodi} ${p.toimiala.nimi}` : "–"}`);
+  out.push(`- Rekisteröity: ${fmtDate(p.rekisteroity)}${p.ika_vuosina !== null ? ` (${p.ika_vuosina < 1 ? `${Math.round(p.ika_vuosina * 12)} kk` : `${fmtDec(p.ika_vuosina, 1)} v`} sitten)` : ""}`);
+  if (p.osoite) out.push(`- Osoite: ${p.osoite}`);
+  if (p.ennakkoperintarekisteri !== null) {
+    out.push(`- Ennakkoperintärekisteri: ${p.ennakkoperintarekisteri ? "kyllä" : "ei"}; arvonlisäverovelvollinen: ${p.arvonlisaverovelvollinen ? "kyllä" : "ei"}; työnantajarekisteri: ${p.tyonantajarekisteri ? "kyllä" : "ei"}`);
+  }
+
+  out.push("", "KAUPPAREKISTERIN MERKINNÄT (PRH)");
+  const kr = d.kaupparekisteri;
+  if (kr.tila === "ei_saatu") out.push("- Ilmoitustietoja ei saatu.");
+  else if (kr.tila === "ei_ilmoituksia") out.push("- Ei kaupparekisterin ilmoituksia avoimessa datassa.");
+  else {
+    if (kr.riskimerkintoja) for (const n of kr.riskimerkinnat) out.push(`- ${ilmoitusRivi(n, 8)}`);
+    else out.push("- Ei konkurssi-, saneeraus-, selvitystila-, purkautumis- tai poistomerkintöjä.");
+    out.push(`- Viimeisin tilinpäätös rekisteröity: ${kr.tilinpaatosilmoituksia ? fmtDate(kr.viimeisin_tilinpaatos_rekisteroity) : "ei tilinpäätösilmoituksia"}`);
+  }
+
+  out.push("", "TALOUS");
+  const tp = d.talous.tilinpaatos;
+  if (tp.tila === "loytyi") {
+    const parts = [
+      tp.liikevaihto !== null ? `liikevaihto ${eur(tp.liikevaihto)}` : "liikevaihtoa ei ilmoitettu",
+      tp.tilikauden_tulos !== null ? `tilikauden tulos ${eur(tp.tilikauden_tulos)}` : null,
+      tp.oma_paaoma !== null ? `oma pääoma ${eur(tp.oma_paaoma)}${tp.oman_paaoman_osuus_prosenttia !== null ? ` (${fmtDec(tp.oman_paaoman_osuus_prosenttia, 1)} % vastattavista)` : ""}` : null,
+    ].filter(Boolean);
+    out.push(`- Digitaalinen tilinpäätös, tilikausi ${fmtDate(tp.tilikausi.alkaa)}–${fmtDate(tp.tilikausi.paattyy)}: ${parts.join(", ")}`);
+  } else out.push(`- Ei digitaalista tilinpäätöstä PRH:n avoimessa datassa${tp.rajapinta_ei_vastannut ? " (rajapinta ei vastannut)" : ""}. Tilinpäätöksen saa PRH:n Virre-palvelusta.`);
+  const vr = d.talous.verotus;
+  if (vr.tila === "loytyi") out.push(`- Yhteisöverotus ${vr.vuosi}: verotettava tulo ${eur(vr.verotettava_tulo)}, maksuunpannut verot ${eur(vr.verot)}${vr.jaannosvero ? `, jäännösvero ${eur(vr.jaannosvero)}` : ""}`);
+  else if (vr.tila === "ei_tietoja") out.push("- Ei yhteisöverotuksen julkisia tietoja ladatuilta vuosilta.");
+
   out.push("", "HAVAINNOT");
-  if (notes.length) for (const n of notes) out.push(`- ${n}`);
+  if (d.havainnot.length) for (const n of d.havainnot) out.push(`- ${n}`);
   else out.push("- Julkisista rekistereistä ei löytynyt huomioitavaa.");
   out.push(
     "",
@@ -3043,11 +3241,8 @@ async function avoimetTyopaikat(args) {
 }
 
 const HANDLERS = {
-  yrityksen_talous: yrityksenTalous,
   julkinen_palvelu: julkinenPalvelu,
-  kaupparekisteri_ilmoitukset: kaupparekisteriIlmoitukset,
   saavutettavuusalue,
-  asiakastarkistus,
   osoitteen_sijainti: osoitteenSijainti,
   kela_etuudet: kelaEtuudet,
   kela_vammaistuet: kelaVammaistuet,
@@ -3140,6 +3335,40 @@ const AJANKOHTA = {
   type: "object",
   properties: { ajankohta: { type: "string", description: "vvvv-kk tai vvvv (vuosikeskiarvo)." }, pisteluku: { type: "number" } },
   required: ["ajankohta", "pisteluku"],
+};
+const JAKSO_ALKAA_PAATTYY = { type: "object", properties: { alkaa: { type: "string" }, paattyy: { type: "string" } }, required: ["alkaa", "paattyy"] };
+const TALOUS_RIVI = {
+  type: "object",
+  properties: { koodi: { type: "string" }, nimi: { type: "string" }, selite: { type: "string", description: "Etumerkin tulkinta (rahoituserät)." }, arvo: LUKU_TAI_NULL, edellinen: { ...LUKU_TAI_NULL, description: "Edellisen tilikauden arvo." } },
+  required: ["koodi", "nimi", "arvo", "edellinen"],
+};
+const VEROVUOSI = {
+  type: "object",
+  properties: { vuosi: ARVO_NULL, verotettava_tulo: LUKU_TAI_NULL, verot: { ...LUKU_TAI_NULL, description: "Maksuunpannut verot." }, palautus: LUKU_TAI_NULL, jaannosvero: LUKU_TAI_NULL, kotikunta: STR_NULL },
+  required: ["vuosi", "verotettava_tulo", "verot", "palautus", "jaannosvero"],
+};
+const ILMOITUS = {
+  type: "object",
+  properties: {
+    pvm: { type: "string", description: "Rekisteröintipäivä vvvv-kk-pp." },
+    tyyppi: { type: "string" },
+    diaarinumero: ARVO_NULL,
+    merkinnat: { type: "array", items: { type: "string" }, description: "Rekisteröidyt asiat, enintään 12." },
+    merkintoja: { type: "integer", description: "Rekisteröityjen asioiden kokonaismäärä." },
+  },
+  required: ["pvm", "tyyppi", "merkinnat", "merkintoja"],
+};
+const YRITYS_OTSIKKO = {
+  type: "object",
+  properties: {
+    nimi: { type: "string" },
+    y_tunnus: { type: "string" },
+    yritysmuoto: STR_NULL,
+    postitoimipaikka: STR_NULL,
+    toimiala: { anyOf: [NIMI_KOODI, { type: "null" }] },
+    tila: { ...STR_NULL, description: "Muu kuin toimiva tila; null, kun yritys on toimiva." },
+  },
+  required: ["nimi"],
 };
 const JAKSO = { type: "object", properties: { alkaa: { type: "string" }, paattyy: { type: "string" } }, required: ["alkaa", "paattyy"] };
 
@@ -3790,6 +4019,189 @@ const RAKENNE = {
         lahde: LAHDE_SKEEMA,
       },
       required: ["taulukko", "otsikko", "muuttujat", "esimerkkimuuttuja", "lahde"],
+    },
+  },
+  yrityksen_talous: {
+    hae: yrityksenTalousData,
+    teksti: yrityksenTalousTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        y_tunnus: { type: "string" },
+        nimi: { type: "string" },
+        tilinpaatos: {
+          type: "object",
+          properties: {
+            tila: { type: "string", enum: ["loytyi", "ei_digitaalista", "rajapinta_ei_vastannut"], description: "ei_digitaalista: PRH:n avoimessa datassa vain iXBRL-tilinpäätökset." },
+            tilikausi: JAKSO_ALKAA_PAATTYY,
+            muut_tilikaudet: { type: "array", items: { type: "string" }, description: "Muiden digitaalisten tilinpäätösten tilikauden päättymispäivät." },
+            tuloslaskelma: { type: "array", items: TALOUS_RIVI, description: "Kulut positiivisina; arvo ja edellinen tilikausi euroina." },
+            tase: { type: "array", items: TALOUS_RIVI },
+            tunnusluvut: {
+              type: "object",
+              description: "Yksinkertaistettu laskelma, ei virallinen tunnusluku.",
+              properties: { liikevoitto_prosenttia: LUKU_TAI_NULL, oman_paaoman_osuus_prosenttia: LUKU_TAI_NULL },
+              required: ["liikevoitto_prosenttia", "oman_paaoman_osuus_prosenttia"],
+            },
+            kaikki_erat: { type: "boolean", description: "true: myös muut erät mukana (muut_*-listat)." },
+            muut_tuloslaskelman_erat: { type: "array", items: TALOUS_RIVI, description: "Etumerkit ilmoitetussa muodossa, ne vaihtelevat ilmoittajittain." },
+            muut_taseen_erat: { type: "array", items: TALOUS_RIVI },
+          },
+          required: ["tila"],
+        },
+        verotiedot: {
+          type: "object",
+          properties: {
+            tila: { type: "string", enum: ["loytyi", "ei_loytynyt", "ei_ladattu", "ei_kytketty"] },
+            ladatut_vuodet: { type: "array", items: ARVO_NULL },
+            vuodet: { type: "array", items: VEROVUOSI },
+            muutosverotus: { type: "array", items: { type: "object", properties: { ...VEROVUOSI.properties, muutos: ARVO_NULL }, required: VEROVUOSI.required } },
+          },
+          required: ["tila"],
+        },
+        lahteet: { type: "array", items: LAHDE_SKEEMA },
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["y_tunnus", "nimi", "tilinpaatos", "verotiedot", "lahteet", "lahde"],
+    },
+  },
+  kaupparekisteri_ilmoitukset: {
+    hae: kaupparekisteriIlmoituksetData,
+    teksti: kaupparekisteriIlmoituksetTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        haku: { type: "string", enum: ["yritys", "yleinen"], description: "yritys: yhden yrityksen ilmoitukset (y_tunnus); yleinen: ehtohaku." },
+        tila: { type: "string", enum: ["loytyi", "ei_loytynyt", "ei_tuloksia"] },
+        y_tunnus: { type: "string" },
+        yritys: YRITYS_OTSIKKO,
+        rajaus: {
+          type: "object",
+          properties: { asia: STR_NULL, ilmoitustyyppi: STR_NULL, alkaen: STR_NULL, asti: STR_NULL },
+          required: ["asia", "ilmoitustyyppi", "alkaen", "asti"],
+        },
+        ilmoituksia_yhteensa: { type: "integer", description: "Yrityshaku: ilmoitukset rajausten jälkeen." },
+        ilmoitukset: { type: "array", items: ILMOITUS, description: "Yrityshaku: enintään 40 uusinta." },
+        kriteerit: {
+          type: "object",
+          properties: {
+            asia: STR_NULL,
+            ilmoitustyyppi: STR_NULL,
+            nimi: STR_NULL,
+            postitoimipaikka: STR_NULL,
+            yritysmuoto: STR_NULL,
+            toimialat: { type: "array", items: { type: "object", properties: { koodi: { type: "string" }, nimi: STR_NULL }, required: ["koodi"] } },
+            alkaen: STR_NULL,
+            asti: STR_NULL,
+          },
+          required: ["asia", "ilmoitustyyppi", "nimi", "postitoimipaikka", "yritysmuoto", "toimialat", "alkaen", "asti"],
+        },
+        yhteensa: { type: "integer", description: "Ehtoihin osuvia yrityksiä PRH:n haussa (toimialahaussa ennen toimialarajausta)." },
+        sivu: { type: "integer" },
+        sivuja: { type: "integer" },
+        seuraava: VALINNAINEN_SIVU,
+        toimialahaku: {
+          anyOf: [
+            {
+              type: "object",
+              description: "Toimiala rajataan tässä läpikäymällä tulossivuja (enintään 40 sivua).",
+              properties: {
+                kayty_lapi: { type: "integer" },
+                puuttuvia_sivuja: { type: "integer", description: "PRH rajoitti hakuja; lista on vajaa." },
+                ylittaa_haun_rajan: { type: "boolean" },
+                toimialoittain: { type: "array", items: { type: "object", properties: { koodi: { type: "string" }, yrityksia: { type: "integer" } }, required: ["koodi", "yrityksia"] } },
+              },
+              required: ["kayty_lapi", "puuttuvia_sivuja", "ylittaa_haun_rajan", "toimialoittain"],
+            },
+            { type: "null" },
+          ],
+        },
+        yrityksia_listassa: { type: "integer", description: "Haun yrityksiä (toimialahaussa toimialarajauksen jälkeen) ennen rajausta näytettäviin." },
+        yritykset: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { ...YRITYS_OTSIKKO.properties, kotisivu: STR_NULL, ilmoitukset: { type: "array", items: ILMOITUS, description: "Kolme uusinta." } },
+            required: YRITYS_OTSIKKO.required,
+          },
+        },
+        katkaistu: { type: "boolean", description: "Toimialahaku: yrityksiä yli 80, lista rajattu." },
+        naytetty: { type: "integer" },
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["haku", "tila", "lahde"],
+    },
+  },
+  asiakastarkistus: {
+    hae: asiakastarkistusData,
+    teksti: asiakastarkistusTeksti,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        tila: { type: "string", enum: ["loytyi", "ei_loytynyt"], description: "ei_loytynyt: ei YTJ:ssä eikä kaupparekisterissä (toiminimet puuttuvat)." },
+        y_tunnus: { type: "string" },
+        nimi: { type: "string" },
+        perustiedot: {
+          type: "object",
+          properties: {
+            tila: { type: "string" },
+            tilanteet: { type: "array", items: { type: "string" } },
+            yritysmuoto: STR_NULL,
+            toimiala: { anyOf: [NIMI_KOODI, { type: "null" }] },
+            rekisteroity: STR_NULL,
+            ika_vuosina: { ...LUKU_TAI_NULL, description: "Yrityksen ikä rekisteröinnistä vuosina." },
+            osoite: STR_NULL,
+            ennakkoperintarekisteri: { anyOf: [{ type: "boolean" }, { type: "null" }], description: "null: tieto puuttuu (yritystä ei löytynyt YTJ:stä)." },
+            arvonlisaverovelvollinen: { anyOf: [{ type: "boolean" }, { type: "null" }] },
+            tyonantajarekisteri: { anyOf: [{ type: "boolean" }, { type: "null" }] },
+          },
+          required: ["tila", "tilanteet", "yritysmuoto", "toimiala", "rekisteroity", "ika_vuosina", "osoite", "ennakkoperintarekisteri", "arvonlisaverovelvollinen", "tyonantajarekisteri"],
+        },
+        kaupparekisteri: {
+          type: "object",
+          properties: {
+            tila: { type: "string", enum: ["loytyi", "ei_saatu", "ei_ilmoituksia"] },
+            riskimerkintoja: { type: "integer", description: "Konkurssi-, saneeraus-, selvitystila-, purkautumis- ja poistomerkinnät." },
+            riskimerkinnat: { type: "array", items: ILMOITUS, description: "Enintään 10 uusinta." },
+            tilinpaatosilmoituksia: { type: "boolean" },
+            viimeisin_tilinpaatos_rekisteroity: STR_NULL,
+          },
+          required: ["tila"],
+        },
+        talous: {
+          type: "object",
+          properties: {
+            tilinpaatos: {
+              type: "object",
+              properties: {
+                tila: { type: "string", enum: ["loytyi", "ei_loytynyt"] },
+                rajapinta_ei_vastannut: { type: "boolean" },
+                tilikausi: JAKSO_ALKAA_PAATTYY,
+                liikevaihto: LUKU_TAI_NULL,
+                tilikauden_tulos: LUKU_TAI_NULL,
+                oma_paaoma: LUKU_TAI_NULL,
+                oman_paaoman_osuus_prosenttia: LUKU_TAI_NULL,
+              },
+              required: ["tila"],
+            },
+            verotus: {
+              type: "object",
+              properties: {
+                tila: { type: "string", enum: ["loytyi", "ei_tietoja", "ei_kytketty"] },
+                vuosi: ARVO_NULL,
+                verotettava_tulo: LUKU_TAI_NULL,
+                verot: LUKU_TAI_NULL,
+                jaannosvero: LUKU_TAI_NULL,
+              },
+              required: ["tila"],
+            },
+          },
+          required: ["tilinpaatos", "verotus"],
+        },
+        havainnot: { type: "array", items: { type: "string" }, description: "Huomioitavat asiat julkisista rekistereistä." },
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["tila", "y_tunnus", "lahde"],
     },
   },
 };
