@@ -568,6 +568,7 @@ const RAKENTEISET = [
   "hae_tutkintoja",
   "tutkinnon_peruste",
   "tutkinnon_osaaminen",
+  "avoimet_tyopaikat",
 ];
 export const TOOLS = MAARITTELYT.filter((t) => !RAKENTEISET.includes(t.name));
 
@@ -3353,7 +3354,24 @@ function tpChange(cur, prev) {
   return `${sign}${fmt(Math.abs(d))}${pctTxt}`;
 }
 
-async function avoimetTyopaikat(args) {
+/** Työnvälitystilaston solu rakenteisena: { arvo, tila } (tila: luku, salassa tai ei_tietoa; salassa pidetty ei ole koskaan nolla). */
+const tpSolu = (c) => ({ arvo: c?.value ?? null, tila: c?.value != null ? "luku" : c?.status === "..." || c?.status === ".." ? "salassa" : "ei_tietoa" });
+const tpSoluTeksti = (c) => tpCell({ value: c.arvo, status: c.tila === "salassa" ? "..." : undefined });
+/** Muutos vuodentakaisesta: { ero, prosentti } tai null (prosentti null, kun vertailuarvo on 0). */
+const tpMuutos = (cur, prev) => {
+  if (cur.arvo == null || prev.arvo == null) return null;
+  const d = cur.arvo - prev.arvo;
+  return { ero: d, prosentti: prev.arvo > 0 ? (d / prev.arvo) * 100 : null };
+};
+const tpMuutosTeksti = (cur, prev) => tpChange({ value: cur.arvo }, { value: prev.arvo });
+const TP_HUOMAUTUKSET = [
+  "Tilasto kattaa vain TE-palveluihin (Työmarkkinatorille) ilmoitetut paikat. Kaikkia paikkoja ei ilmoiteta sinne (esim. vuokratuolipaikat ja somerekrytointi), joten luku kuvaa suuntaa, ei koko kysyntää.",
+  "Avoimet työpaikat kuukauden aikana: sama paikka näkyy jokaisena kuukautena, jona se on avoinna, joten kuukausilukuja ei voi laskea yhteen.",
+  '"salassa (...)" = tilastossa salassapitosäännön alainen pieni luku; se ei tarkoita nollaa. "ei tietoa" = arvo puuttuu.',
+  "Tilastossa ei ole yritysten nimiä.",
+];
+
+async function avoimetTyopaikatData(args) {
   const raw = Array.isArray(args.ammatti) ? args.ammatti : args.ammatti != null ? [args.ammatti] : [];
   const inputs = raw.map((x) => String(x).trim()).filter(Boolean);
   if (!inputs.length) throw new UserError('Anna ammatti, esim. ["kosmetologi"] tai ["5141"].');
@@ -3404,103 +3422,194 @@ async function avoimetTyopaikat(args) {
   const shown = allMonths.slice(-months);
   const prevYear = tyonv.yearEarlier(latest);
   const at = (occ, area, month, content = "AVPAIKATYHT", asema = "SSS") =>
-    series.get({ Alue: area, Ammattiryhmä: occ, "Työmarkkina-asema": asema, timeperiod_m: month, contentscode: content });
+    tpSolu(series.get({ Alue: area, Ammattiryhmä: occ, "Työmarkkina-asema": asema, timeperiod_m: month, contentscode: content }));
 
-  const out = [
-    `Avoimet työpaikat: ${tpDot(occs.map((o) => `${o.code} ${o.name}`).join("; "))} Alue: ${region.name}${region.kunta ? ` (kunta ${region.kunta.name} ohjattu maakuntaan, koska ammattijako on vain maakunnittain)` : ""}.`,
-    `Tilastokuukausi: ${tyonv.monthLabel(latest)} (uusin julkaistu${series.updated ? `, päivitetty ${fmtDate(series.updated)}` : ""}).`,
-    "Luku = TE-palveluihin (Työmarkkinatorille) ilmoitetut avoimet työpaikat, jotka olivat avoinna kuukauden aikana.",
-  ];
-  const howNotes = occs.filter((o) => o.how && o.how !== "koodi").map((o) => `${o.how} → ${o.code} ${o.name}`);
-  if (howNotes.length) out.push(`Ammattiluokitus (AML 2010): ${tpDot(howNotes.join("; "))}`);
-
-  for (const o of occs) {
-    out.push("", `${o.code} ${o.name.toUpperCase()}, ${region.name}`);
+  const tulokset = occs.map((o) => {
     const cur = at(o.code, region.code, latest);
     const prev = prevYear ? at(o.code, region.code, prevYear) : null;
-    out.push(`Uusin kuukausi ${tyonv.monthLabel(latest)}: ${tpCell(cur)} avointa työpaikkaa.`);
-    if (prev) {
-      const ch = tpChange(cur, prev);
-      out.push(`Vuotta aiemmin ${tyonv.monthLabel(prevYear)}: ${tpCell(prev)}${ch ? ` (muutos ${ch})` : ""}. Vertailu samaan kuukauteen poistaa kausivaihtelun.`);
-    }
+    let hakijat = null;
     if (seekers) {
       const all = at(o.code, region.code, latest, "HAKIJAYHT", "SSS");
       const unemp = at(o.code, region.code, latest, "HAKIJAYHT", "2");
-      out.push(`Työnhakijoita ${tyonv.monthLabel(latest)} kuukauden aikana: ${tpCell(all)}, joista työttömiä ${tpCell(unemp)}.`);
-      if (cur.value > 0 && all.value > 0) {
-        out.push(
-          `Avoimia työpaikkoja ${fmtDec(cur.value / all.value, 2)} työnhakijaa kohden (${fmtDec(all.value / cur.value, 1)} työnhakijaa avointa paikkaa kohden). Suuntaa-antava: työnhakijoihin kuuluvat kaikki kuukauden aikana työnhakijoina olleet, myös työssä olevat hakijat, ja ammattiryhmä on työvoimaviranomaisen asiakasrekisteriin hakijalle kirjattu ammatti.`,
-        );
-      }
+      hakijat = { kaikki: all, tyottomat: unemp, paikkoja_hakijaa_kohden: cur.arvo > 0 && all.arvo > 0 ? cur.arvo / all.arvo : null, hakijoita_paikkaa_kohden: cur.arvo > 0 && all.arvo > 0 ? all.arvo / cur.arvo : null };
     }
-    const vals = shown.map((m) => at(o.code, region.code, m));
-    const known = vals.filter((c) => c.value != null);
-    out.push(`Kuukausittain (${shown.length} kk)${seekers ? ": avoimia | työnhakijoita | työttömiä" : ""}:`);
-    for (const m of shown) {
-      const line = seekers
-        ? `${tpCell(at(o.code, region.code, m))} | ${tpCell(at(o.code, region.code, m, "HAKIJAYHT"))} | ${tpCell(at(o.code, region.code, m, "HAKIJAYHT", "2"))}`
-        : tpCell(at(o.code, region.code, m));
-      out.push(`  ${tyonv.monthLabel(m)}: ${line}`);
-    }
-    if (known.length > 1) {
-      const hidden = vals.length - known.length;
-      out.push(
-        `Keskiarvo ${known.length} kk: ${fmtDec(known.reduce((a, c) => a + c.value, 0) / known.length, 1)} avointa työpaikkaa kuukaudessa${hidden ? ` (${hidden} kk ilman lukua ei ole mukana, joten keskiarvo voi olla liian suuri)` : ""}.`,
-      );
-    }
-    if (tyonv.CODE_NOTES[o.code]) out.push(`Huom: ${tyonv.CODE_NOTES[o.code]}`);
-
-    // Maakuntien järjestys uusimpana kuukautena.
+    const kuukaudet = shown.map((m) => ({
+      kuukausi: m,
+      avoimia: at(o.code, region.code, m),
+      hakijoita: seekers ? at(o.code, region.code, m, "HAKIJAYHT") : null,
+      tyottomia: seekers ? at(o.code, region.code, m, "HAKIJAYHT", "2") : null,
+    }));
+    const known = kuukaudet.filter((k) => k.avoimia.arvo != null);
+    const keskiarvo = known.length > 1 ? { kuukausia: known.length, arvo: known.reduce((a, k) => a + k.avoimia.arvo, 0) / known.length, ilman_lukua: kuukaudet.length - known.length } : null;
     const ranks = regionCodes
       .filter((c) => c !== "SSS")
       .map((c) => ({ c, name: series.label("Alue", c).replace(/^MK\d+\s*/, ""), cell: at(o.code, c, latest) }));
-    const withVal = ranks.filter((r) => r.cell.value > 0).sort((a, b) => b.cell.value - a.cell.value);
-    const zero = ranks.filter((r) => r.cell.value === 0);
-    const without = ranks.filter((r) => r.cell.value == null);
-    out.push(`Maakunnat ${tyonv.monthLabel(latest)} (koko maa ${tpCell(at(o.code, "SSS", latest))}):`);
-    withVal.forEach((r, i) => out.push(`  ${i + 1}. ${r.name}: ${tpCell(r.cell)}${r.c === region.code ? " (valittu alue)" : ""}`));
-    if (zero.length) out.push(`  0 avointa: ${zero.map((r) => r.name).join(", ")}`);
-    if (without.length) out.push(`  Salassa (...) tai ei tietoa: ${without.map((r) => `${r.name}${tpCell(r.cell) === "ei tietoa" ? " (ei tietoa)" : ""}`).join(", ")}`);
-  }
+    const withVal = ranks.filter((r) => r.cell.arvo > 0).sort((a, b) => b.cell.arvo - a.cell.arvo);
+    const zero = ranks.filter((r) => r.cell.arvo === 0);
+    const without = ranks.filter((r) => r.cell.arvo == null);
+    return {
+      ammatti: { koodi: o.code, nimi: o.name },
+      huomio: tyonv.CODE_NOTES[o.code] ?? null,
+      uusin: cur,
+      vuotta_aiemmin: prev,
+      muutos: prev ? tpMuutos(cur, prev) : null,
+      hakijat,
+      kuukaudet,
+      keskiarvo,
+      maakunnat: {
+        koko_maa: at(o.code, "SSS", latest),
+        jarjestys: withVal.map((r, i) => ({ sija: i + 1, koodi: r.c, nimi: r.name, arvo: r.cell, valittu: r.c === region.code })),
+        nolla: zero.map((r) => r.name),
+        salassa_tai_ei_tietoa: without.map((r) => ({ nimi: r.name, tila: r.cell.tila })),
+      },
+    };
+  });
 
-  // Työnantajan sektori (12uz): vain kahden numeron ammattiluokat.
-  out.push("");
+  let sektori;
   if (sectors?.error) {
-    out.push(`Työnantajan sektori: tietoa ei saatu (${osaVirhe(sectors.error)}).`);
+    sektori = { tila: "virhe", syy: osaVirhe(sectors.error) };
   } else {
-    const year = sectors.codes("timeperiod_y").at(-1);
-    out.push(`TYÖNANTAJAN SEKTORI, tammi-kesäkuu ${year}, ${region.name} (taulukko tyonv/12uz; sektoritieto on vain kahden numeron ammattiluokille, ei yksittäiselle ammattiryhmälle):`);
-    for (const g of groups) {
-      const get = (s) => sectors.get({ Alue: region.code, Ammattiryhmä: g, "Työnantajan sektori": s, "Työpaikan työn kesto": "SSS", contentscode: "AVPAIKATYHTPV" });
-      const total = get("SSS");
-      out.push(`${sectors.label("Ammattiryhmä", g)}: yhteensä ${tpCell(total)} avointa työpaikkaa tammi-kesäkuun aikana`);
-      const parts = sectors
-        .codes("Työnantajan sektori")
-        .filter((s) => s !== "SSS")
-        .map((s) => ({ s, cell: get(s) }))
-        .filter((p) => p.cell.value !== 0)
-        .sort((a, b) => (b.cell.value ?? -1) - (a.cell.value ?? -1));
-      for (const p of parts) {
-        const share = p.cell.value != null && total.value > 0 ? ` (${fmtDec((p.cell.value / total.value) * 100, 1)} %)` : "";
-        out.push(`  ${TP_SECTOR_FI[p.s] ?? sectors.label("Työnantajan sektori", p.s)}: ${tpCell(p.cell)}${share}`);
-      }
-    }
+    sektori = {
+      tila: "ok",
+      vuosi: sectors.codes("timeperiod_y").at(-1),
+      ammattiluokat: groups.map((g) => {
+        const get = (s) => tpSolu(sectors.get({ Alue: region.code, Ammattiryhmä: g, "Työnantajan sektori": s, "Työpaikan työn kesto": "SSS", contentscode: "AVPAIKATYHTPV" }));
+        const total = get("SSS");
+        const parts = sectors
+          .codes("Työnantajan sektori")
+          .filter((s) => s !== "SSS")
+          .map((s) => ({ s, cell: get(s) }))
+          .filter((p) => p.cell.arvo !== 0)
+          .sort((a, b) => (b.cell.arvo ?? -1) - (a.cell.arvo ?? -1));
+        return {
+          koodi: g,
+          nimi: sectors.label("Ammattiryhmä", g),
+          yhteensa: total,
+          sektorit: parts.map((p) => ({
+            koodi: p.s,
+            nimi: TP_SECTOR_FI[p.s] ?? sectors.label("Työnantajan sektori", p.s),
+            arvo: p.cell,
+            osuus_prosenttia: p.cell.arvo != null && total.arvo > 0 ? (p.cell.arvo / total.arvo) * 100 : null,
+          })),
+        };
+      }),
+    };
   }
 
-  // Kunnan kaikki avoimet työpaikat (12r5), ei ammattijakoa.
+  let kuntaTulos = null;
   if (region.kunta) {
-    out.push("");
     if (!kunta || kunta.error) {
-      out.push(`Kunnan ${region.kunta.name} avoimia työpaikkoja ei saatu${kunta?.error ? ` (${osaVirhe(kunta.error)})` : ""}.`);
+      kuntaTulos = { koodi: region.kunta.code, nimi: region.kunta.name, tila: "virhe", syy: kunta?.error ? osaVirhe(kunta.error) : null };
     } else {
       const km = kunta.codes("timeperiod_m");
       const kl = km.at(-1);
       const kp = tyonv.yearEarlier(kl);
-      const g = (m, c) => kunta.get({ Alue: region.kunta.code, timeperiod_m: m, contentscode: c });
-      out.push(`KUNTA ${region.kunta.name.toUpperCase()}, kaikki ammatit (taulukko tyonv/12r5; kunnittain ei ole ammattijakoa):`);
-      for (const [c, label] of [["AVPAIKATLOPUSSA", "Avoimia työpaikkoja kuukauden laskentapäivänä"], ["UUDETAVP", "Uusia avoimia työpaikkoja kuukauden aikana"]]) {
-        const ch = km.includes(kp) ? tpChange(g(kl, c), g(kp, c)) : null;
-        out.push(`  ${label} ${tyonv.monthLabel(kl)}: ${tpCell(g(kl, c))}${km.includes(kp) ? `; vuotta aiemmin ${tpCell(g(kp, c))}${ch ? ` (muutos ${ch})` : ""}` : ""}`);
+      const g = (m, c) => tpSolu(kunta.get({ Alue: region.kunta.code, timeperiod_m: m, contentscode: c }));
+      const onEdellinen = km.includes(kp);
+      kuntaTulos = {
+        koodi: region.kunta.code,
+        nimi: region.kunta.name,
+        tila: "ok",
+        kuukausi: kl,
+        vuotta_aiempi_kuukausi: onEdellinen ? kp : null,
+        mittarit: [["AVPAIKATLOPUSSA", "Avoimia työpaikkoja kuukauden laskentapäivänä"], ["UUDETAVP", "Uusia avoimia työpaikkoja kuukauden aikana"]].map(([c, selite]) => ({
+          koodi: c,
+          selite,
+          uusin: g(kl, c),
+          vuotta_aiemmin: onEdellinen ? g(kp, c) : null,
+        })),
+      };
+    }
+  }
+
+  return {
+    ammatit: occs.map((o) => ({ koodi: o.code, nimi: o.name, tunnistus: o.how ?? null })),
+    alue: { koodi: region.code, nimi: region.name, kunta: region.kunta ? { koodi: region.kunta.code, nimi: region.kunta.name } : null },
+    uusin_kuukausi: latest,
+    vuotta_aiempi_kuukausi: prevYear ?? null,
+    paivitetty: series.updated ?? null,
+    kuukausia: shown.length,
+    vertailu: seekers,
+    tulokset,
+    sektori,
+    kunta: kuntaTulos,
+    huomautukset: TP_HUOMAUTUKSET,
+    lahde: lahdeRivista(tyonv.TYONV_SOURCE),
+  };
+}
+
+function avoimetTyopaikatTeksti(d) {
+  const region = d.alue;
+  const latest = d.uusin_kuukausi;
+  const prevYear = d.vuotta_aiempi_kuukausi;
+  const seekers = d.vertailu;
+  const out = [
+    `Avoimet työpaikat: ${tpDot(d.ammatit.map((o) => `${o.koodi} ${o.nimi}`).join("; "))} Alue: ${region.nimi}${region.kunta ? ` (kunta ${region.kunta.nimi} ohjattu maakuntaan, koska ammattijako on vain maakunnittain)` : ""}.`,
+    `Tilastokuukausi: ${tyonv.monthLabel(latest)} (uusin julkaistu${d.paivitetty ? `, päivitetty ${fmtDate(d.paivitetty)}` : ""}).`,
+    "Luku = TE-palveluihin (Työmarkkinatorille) ilmoitetut avoimet työpaikat, jotka olivat avoinna kuukauden aikana.",
+  ];
+  const howNotes = d.ammatit.filter((o) => o.tunnistus && o.tunnistus !== "koodi").map((o) => `${o.tunnistus} → ${o.koodi} ${o.nimi}`);
+  if (howNotes.length) out.push(`Ammattiluokitus (AML 2010): ${tpDot(howNotes.join("; "))}`);
+
+  for (const t of d.tulokset) {
+    out.push("", `${t.ammatti.koodi} ${t.ammatti.nimi.toUpperCase()}, ${region.nimi}`);
+    out.push(`Uusin kuukausi ${tyonv.monthLabel(latest)}: ${tpSoluTeksti(t.uusin)} avointa työpaikkaa.`);
+    if (t.vuotta_aiemmin) {
+      const ch = tpMuutosTeksti(t.uusin, t.vuotta_aiemmin);
+      out.push(`Vuotta aiemmin ${tyonv.monthLabel(prevYear)}: ${tpSoluTeksti(t.vuotta_aiemmin)}${ch ? ` (muutos ${ch})` : ""}. Vertailu samaan kuukauteen poistaa kausivaihtelun.`);
+    }
+    if (t.hakijat) {
+      out.push(`Työnhakijoita ${tyonv.monthLabel(latest)} kuukauden aikana: ${tpSoluTeksti(t.hakijat.kaikki)}, joista työttömiä ${tpSoluTeksti(t.hakijat.tyottomat)}.`);
+      if (t.hakijat.paikkoja_hakijaa_kohden !== null) {
+        out.push(
+          `Avoimia työpaikkoja ${fmtDec(t.hakijat.paikkoja_hakijaa_kohden, 2)} työnhakijaa kohden (${fmtDec(t.hakijat.hakijoita_paikkaa_kohden, 1)} työnhakijaa avointa paikkaa kohden). Suuntaa-antava: työnhakijoihin kuuluvat kaikki kuukauden aikana työnhakijoina olleet, myös työssä olevat hakijat, ja ammattiryhmä on työvoimaviranomaisen asiakasrekisteriin hakijalle kirjattu ammatti.`,
+        );
+      }
+    }
+    out.push(`Kuukausittain (${t.kuukaudet.length} kk)${seekers ? ": avoimia | työnhakijoita | työttömiä" : ""}:`);
+    for (const k of t.kuukaudet) {
+      const line = seekers ? `${tpSoluTeksti(k.avoimia)} | ${tpSoluTeksti(k.hakijoita)} | ${tpSoluTeksti(k.tyottomia)}` : tpSoluTeksti(k.avoimia);
+      out.push(`  ${tyonv.monthLabel(k.kuukausi)}: ${line}`);
+    }
+    if (t.keskiarvo) {
+      const hidden = t.keskiarvo.ilman_lukua;
+      out.push(
+        `Keskiarvo ${t.keskiarvo.kuukausia} kk: ${fmtDec(t.keskiarvo.arvo, 1)} avointa työpaikkaa kuukaudessa${hidden ? ` (${hidden} kk ilman lukua ei ole mukana, joten keskiarvo voi olla liian suuri)` : ""}.`,
+      );
+    }
+    if (t.huomio) out.push(`Huom: ${t.huomio}`);
+    const m = t.maakunnat;
+    out.push(`Maakunnat ${tyonv.monthLabel(latest)} (koko maa ${tpSoluTeksti(m.koko_maa)}):`);
+    for (const r of m.jarjestys) out.push(`  ${r.sija}. ${r.nimi}: ${tpSoluTeksti(r.arvo)}${r.valittu ? " (valittu alue)" : ""}`);
+    if (m.nolla.length) out.push(`  0 avointa: ${m.nolla.join(", ")}`);
+    if (m.salassa_tai_ei_tietoa.length) out.push(`  Salassa (...) tai ei tietoa: ${m.salassa_tai_ei_tietoa.map((r) => `${r.nimi}${r.tila === "ei_tietoa" ? " (ei tietoa)" : ""}`).join(", ")}`);
+  }
+
+  out.push("");
+  const s = d.sektori;
+  if (s.tila === "virhe") {
+    out.push(`Työnantajan sektori: tietoa ei saatu (${s.syy}).`);
+  } else {
+    out.push(`TYÖNANTAJAN SEKTORI, tammi-kesäkuu ${s.vuosi}, ${region.nimi} (taulukko tyonv/12uz; sektoritieto on vain kahden numeron ammattiluokille, ei yksittäiselle ammattiryhmälle):`);
+    for (const g of s.ammattiluokat) {
+      out.push(`${g.nimi}: yhteensä ${tpSoluTeksti(g.yhteensa)} avointa työpaikkaa tammi-kesäkuun aikana`);
+      for (const p of g.sektorit) {
+        const share = p.osuus_prosenttia !== null ? ` (${fmtDec(p.osuus_prosenttia, 1)} %)` : "";
+        out.push(`  ${p.nimi}: ${tpSoluTeksti(p.arvo)}${share}`);
+      }
+    }
+  }
+
+  const k = d.kunta;
+  if (k) {
+    out.push("");
+    if (k.tila === "virhe") {
+      out.push(`Kunnan ${k.nimi} avoimia työpaikkoja ei saatu${k.syy ? ` (${k.syy})` : ""}.`);
+    } else {
+      out.push(`KUNTA ${k.nimi.toUpperCase()}, kaikki ammatit (taulukko tyonv/12r5; kunnittain ei ole ammattijakoa):`);
+      for (const x of k.mittarit) {
+        const ch = x.vuotta_aiemmin ? tpMuutosTeksti(x.uusin, x.vuotta_aiemmin) : null;
+        out.push(`  ${x.selite} ${tyonv.monthLabel(k.kuukausi)}: ${tpSoluTeksti(x.uusin)}${x.vuotta_aiemmin ? `; vuotta aiemmin ${tpSoluTeksti(x.vuotta_aiemmin)}${ch ? ` (muutos ${ch})` : ""}` : ""}`);
       }
     }
   }
@@ -3508,17 +3617,13 @@ async function avoimetTyopaikat(args) {
   out.push(
     "",
     "Huomautukset:",
-    "- Tilasto kattaa vain TE-palveluihin (Työmarkkinatorille) ilmoitetut paikat. Kaikkia paikkoja ei ilmoiteta sinne (esim. vuokratuolipaikat ja somerekrytointi), joten luku kuvaa suuntaa, ei koko kysyntää.",
-    "- Avoimet työpaikat kuukauden aikana: sama paikka näkyy jokaisena kuukautena, jona se on avoinna, joten kuukausilukuja ei voi laskea yhteen.",
-    '- "salassa (...)" = tilastossa salassapitosäännön alainen pieni luku; se ei tarkoita nollaa. "ei tietoa" = arvo puuttuu.',
-    "- Tilastossa ei ole yritysten nimiä.",
-    `${tyonv.TYONV_SOURCE}. Taulukot tyonv/12tu${sectors?.error ? "" : ", tyonv/12uz"}${region.kunta ? ", tyonv/12r5" : ""}.`,
+    ...d.huomautukset.map((h) => `- ${h}`),
+    `${tyonv.TYONV_SOURCE}. Taulukot tyonv/12tu${s.tila === "virhe" ? "" : ", tyonv/12uz"}${region.kunta ? ", tyonv/12r5" : ""}.`,
   );
   return clip(out.join("\n"));
 }
 
 const HANDLERS = {
-  avoimet_tyopaikat: avoimetTyopaikat,
 };
 
 export async function callTool(name, args = {}, env = {}) {
@@ -3670,6 +3775,13 @@ const EP_PERUSTE = {
   required: ["nimi", "tyyppi", "diaarinumero", "tila", "tila_teksti", "laajuus", "yksikko", "kielet", "id", "osaamisalat", "tutkintonimikkeet", "muut_perusteet"],
 };
 const EP_HUOMAUTUKSET = { type: "array", items: { type: "string" }, description: "Perusteen käyttöä koskevat varaukset; kerro ne vastauksessa." };
+
+const TP_SOLU = {
+  type: "object",
+  description: "Työnvälitystilaston luku: arvo (null, jos salassa tai puuttuu) ja tila. Salassa pidetty pieni luku ei ole nolla.",
+  properties: { arvo: LUKU_TAI_NULL, tila: { type: "string", enum: ["luku", "salassa", "ei_tietoa"] } },
+  required: ["arvo", "tila"],
+};
 
 const JAKSO = { type: "object", properties: { alkaa: { type: "string" }, paattyy: { type: "string" } }, required: ["alkaa", "paattyy"] };
 
@@ -4869,6 +4981,159 @@ const RAKENNE = {
         lahde: LAHDE_SKEEMA,
       },
       required: ["tila", "peruste", "linkit", "huomautukset", "lahde"],
+    },
+  },
+  avoimet_tyopaikat: {
+    hae: avoimetTyopaikatData,
+    teksti: avoimetTyopaikatTeksti,
+    // Oma syötteen käsittely: kuukausia-rajan virheteksti ja ammatti merkkijonona pysyvät ennallaan (avoimetTyopaikatData tarkistaa syötteen).
+    tarkistaSyote: false,
+    tulosSkeema: {
+      type: "object",
+      properties: {
+        ammatit: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { koodi: { type: "string" }, nimi: { type: "string" }, tunnistus: { ...STR_NULL, description: "Miten annettu ammatti tunnistettiin (koodi, nimi tai tekstihaku); null, jos ei tietoa." } },
+            required: ["koodi", "nimi", "tunnistus"],
+          },
+        },
+        alue: {
+          type: "object",
+          properties: { koodi: { type: "string" }, nimi: { type: "string" }, kunta: { anyOf: [NIMI_KOODI, { type: "null" }], description: "Annettu kunta, joka ohjattiin maakuntaan (ammattijako on vain maakunnittain)." } },
+          required: ["koodi", "nimi", "kunta"],
+        },
+        uusin_kuukausi: { type: "string", description: "Tilastokuukausi, esim. 2026M10." },
+        vuotta_aiempi_kuukausi: STR_NULL,
+        paivitetty: STR_NULL,
+        kuukausia: { type: "integer" },
+        vertailu: { type: "boolean", description: "Työnhakijat mukana." },
+        tulokset: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              ammatti: NIMI_KOODI,
+              huomio: STR_NULL,
+              uusin: TP_SOLU,
+              vuotta_aiemmin: { anyOf: [TP_SOLU, { type: "null" }] },
+              muutos: {
+                anyOf: [{ type: "object", properties: { ero: { type: "number" }, prosentti: LUKU_TAI_NULL }, required: ["ero", "prosentti"] }, { type: "null" }],
+                description: "Muutos vuodentakaisesta samasta kuukaudesta; null, jos jompikumpi luku puuttuu tai on salassa.",
+              },
+              hakijat: {
+                anyOf: [
+                  {
+                    type: "object",
+                    properties: { kaikki: TP_SOLU, tyottomat: TP_SOLU, paikkoja_hakijaa_kohden: LUKU_TAI_NULL, hakijoita_paikkaa_kohden: LUKU_TAI_NULL },
+                    required: ["kaikki", "tyottomat", "paikkoja_hakijaa_kohden", "hakijoita_paikkaa_kohden"],
+                  },
+                  { type: "null" },
+                ],
+              },
+              kuukaudet: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: { kuukausi: { type: "string" }, avoimia: TP_SOLU, hakijoita: { anyOf: [TP_SOLU, { type: "null" }] }, tyottomia: { anyOf: [TP_SOLU, { type: "null" }] } },
+                  required: ["kuukausi", "avoimia", "hakijoita", "tyottomia"],
+                },
+              },
+              keskiarvo: {
+                anyOf: [
+                  { type: "object", properties: { kuukausia: { type: "integer" }, arvo: { type: "number" }, ilman_lukua: { type: "integer" } }, required: ["kuukausia", "arvo", "ilman_lukua"] },
+                  { type: "null" },
+                ],
+              },
+              maakunnat: {
+                type: "object",
+                properties: {
+                  koko_maa: TP_SOLU,
+                  jarjestys: {
+                    type: "array",
+                    description: "Maakunnat, joissa on avoimia paikkoja, suurin ensin.",
+                    items: {
+                      type: "object",
+                      properties: { sija: { type: "integer" }, koodi: { type: "string" }, nimi: { type: "string" }, arvo: TP_SOLU, valittu: { type: "boolean" } },
+                      required: ["sija", "koodi", "nimi", "arvo", "valittu"],
+                    },
+                  },
+                  nolla: { type: "array", items: { type: "string" }, description: "Maakunnat, joissa ei ole avoimia paikkoja." },
+                  salassa_tai_ei_tietoa: {
+                    type: "array",
+                    items: { type: "object", properties: { nimi: { type: "string" }, tila: { type: "string", enum: ["salassa", "ei_tietoa"] } }, required: ["nimi", "tila"] },
+                  },
+                },
+                required: ["koko_maa", "jarjestys", "nolla", "salassa_tai_ei_tietoa"],
+              },
+            },
+            required: ["ammatti", "huomio", "uusin", "vuotta_aiemmin", "muutos", "hakijat", "kuukaudet", "keskiarvo", "maakunnat"],
+          },
+        },
+        sektori: {
+          anyOf: [
+            {
+              type: "object",
+              properties: {
+                tila: { type: "string", enum: ["ok"] },
+                vuosi: { type: "string", description: "Tammi-kesäkuun vuosi." },
+                ammattiluokat: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      koodi: { type: "string" },
+                      nimi: { type: "string" },
+                      yhteensa: TP_SOLU,
+                      sektorit: {
+                        type: "array",
+                        items: {
+                          type: "object",
+                          properties: { koodi: { type: "string" }, nimi: { type: "string" }, arvo: TP_SOLU, osuus_prosenttia: LUKU_TAI_NULL },
+                          required: ["koodi", "nimi", "arvo", "osuus_prosenttia"],
+                        },
+                      },
+                    },
+                    required: ["koodi", "nimi", "yhteensa", "sektorit"],
+                  },
+                },
+              },
+              required: ["tila", "vuosi", "ammattiluokat"],
+            },
+            { type: "object", properties: { tila: { type: "string", enum: ["virhe"] }, syy: { type: "string" } }, required: ["tila", "syy"] },
+          ],
+        },
+        kunta: {
+          anyOf: [
+            {
+              type: "object",
+              properties: {
+                koodi: { type: "string" },
+                nimi: { type: "string" },
+                tila: { type: "string", enum: ["ok", "virhe"] },
+                syy: { ...STR_NULL, description: "Virheen syy, kun tila on virhe." },
+                kuukausi: { type: "string" },
+                vuotta_aiempi_kuukausi: STR_NULL,
+                mittarit: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: { koodi: { type: "string" }, selite: { type: "string" }, uusin: TP_SOLU, vuotta_aiemmin: { anyOf: [TP_SOLU, { type: "null" }] } },
+                    required: ["koodi", "selite", "uusin", "vuotta_aiemmin"],
+                  },
+                },
+              },
+              required: ["koodi", "nimi", "tila"],
+            },
+            { type: "null" },
+          ],
+          description: "Kunnan kaikki avoimet työpaikat (ei ammattijakoa); null, jos aluetta ei annettu kuntana.",
+        },
+        huomautukset: { type: "array", items: { type: "string" } },
+        lahde: LAHDE_SKEEMA,
+      },
+      required: ["ammatit", "alue", "uusin_kuukausi", "vuotta_aiempi_kuukausi", "paivitetty", "kuukausia", "vertailu", "tulokset", "sektori", "kunta", "huomautukset", "lahde"],
     },
   },
 };

@@ -293,6 +293,7 @@ for (const [name, args, pred, maxFetch] of cases) {
   const ODOTETUT_RAKENTEISET = [
     "alueen_vaesto",
     "aluetarkistus",
+    "avoimet_tyopaikat",
     "etsi_toimiala",
     "hae_julkisia_palveluja",
     "hae_tutkintoja",
@@ -538,6 +539,24 @@ for (const [name, args, pred, maxFetch] of cases) {
   check(!e4_to2.isError && e4_to2s.tila === "osa" && e4_to2s.tutkinnon_osa.nimi === e4_osa && e4_to2s.arviointi_pyydetty === true && e4_to2s.sisalto.length > 0 && e4_to2s.sisalto.every((x) => x.otsikko && Array.isArray(x.rivit)) && e4_to2s.katkaistu === false, "rakenteinen: tutkinnon_osaaminen osa");
   const e4_to3 = await kutsu("tutkinnon_osaaminen", { peruste: "hieroja", hakusana: "zzzqqxx" });
   check(e4_to3.isError === true && e4_to3.content[0].text.includes("ei löytynyt"), "rakenteinen: tutkinnon_osaaminen ei osumaa on virhe");
+  // Erä 5: avoimet_tyopaikat.
+  const e5_a = await kutsu("avoimet_tyopaikat", { ammatti: ["parturi-kampaaja", "hieroja"], alue: "Kymenlaakso", kuukausia: 6, vertailu: true });
+  const e5_as = e5_a.structuredContent;
+  const e5_solu = (c) => c && (c.tila === "luku" ? Number.isFinite(c.arvo) : c.arvo === null && ["salassa", "ei_tietoa"].includes(c.tila));
+  check(!e5_a.isError && e5_as.ammatit.length === 2 && e5_as.alue.kunta === null && e5_as.kuukausia === 6 && e5_as.vertailu === true && e5_as.tulokset.length === 2 && e5_as.tulokset.every((t) => t.kuukaudet.length === 6 && t.kuukaudet.at(-1).kuukausi === e5_as.uusin_kuukausi && e5_solu(t.uusin) && t.hakijat && e5_solu(t.hakijat.kaikki) && t.kuukaudet.every((k) => e5_solu(k.avoimia) && e5_solu(k.hakijoita) && e5_solu(k.tyottomia)) && t.maakunnat.jarjestys.every((r, i) => r.sija === i + 1 && e5_solu(r.arvo))) && e5_as.lahde.nimi.includes("KEHA") && e5_a.content[0].text.includes("Kuukausittain (6 kk): avoimia | työnhakijoita | työttömiä"), "rakenteinen: avoimet_tyopaikat");
+  const e5_b = await kutsu("avoimet_tyopaikat", { ammatti: ["hieroja"] });
+  const e5_bs = e5_b.structuredContent;
+  check(!e5_b.isError && e5_bs.alue.koodi === "SSS" && e5_bs.kuukausia === 12 && e5_bs.tulokset[0].hakijat === null && e5_bs.tulokset[0].kuukaudet.every((k) => k.hakijoita === null) && e5_bs.kunta === null && (e5_bs.sektori.tila === "ok" ? e5_bs.sektori.ammattiluokat.length === 1 : typeof e5_bs.sektori.syy === "string"), "rakenteinen: avoimet_tyopaikat ilman vertailua, koko maa");
+  const e5_c = await kutsu("avoimet_tyopaikat", { ammatti: ["zzzqq"] });
+  check(e5_c.isError === true && e5_c.content[0].text.includes("ei löytynyt työnvälitystilaston ammattiryhmistä"), "rakenteinen: avoimet_tyopaikat tuntematon ammatti on virhe");
+  const palautaVerkko5 = asennaVerkkovaletta();
+  try {
+    const e5_d = await kutsu("avoimet_tyopaikat", { ammatti: ["hieroja"], alue: "Kotka", kuukausia: 3 });
+    const e5_ds = e5_d.structuredContent;
+    check(!e5_d.isError && e5_ds.alue.kunta && e5_ds.alue.kunta.nimi === "Kotka" && e5_ds.kunta && e5_ds.kunta.nimi === "Kotka" && (e5_ds.kunta.tila === "virhe" || e5_ds.kunta.mittarit.length === 2) && e5_d.content[0].text.includes("ohjattu maakuntaan"), "rakenteinen: avoimet_tyopaikat kunta ohjataan maakuntaan");
+  } finally {
+    palautaVerkko5();
+  }
 }
 
 // Salainen polku: kun MCP_PATH_SECRET on asetettu, vain /mcp/<salaisuus> vastaa (sama kuin ennen runkoa).

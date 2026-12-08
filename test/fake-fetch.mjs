@@ -37,6 +37,7 @@ globalThis.fetch = async (url, opts) => {
     const q = decodeURIComponent(u.split("sql=")[1]);
     return json({ success: true, result: { records: rowsFor(q) } });
   }
+  if (u.includes("maakunta_1_")) return json([["285","08"],["286","08"],["075","08"],["091","01"],["049","01"]].map(([k, t]) => ({ sourceItem: { code: k }, targetItem: { code: t } })));
   if (u.includes("correspondenceTables")) return json(hvaMap.map(([k, c, n]) => ({ sourceItem: { code: k }, targetItem: { code: c, classificationItemNames: [{ lang: "fi", name: n }] } })));
   if (u.includes("geocoding/v2/pelias")) {
     const t = decodeURIComponent(u.match(/text=([^&]*)/)[1]);
