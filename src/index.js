@@ -1,8 +1,8 @@
 // Aluetieto MCP -palvelin Cloudflare Workersissa (Streamable HTTP, tilaton, JSON-vastaukset).
 //
 // Runko (Origin, protokolla, JSON-RPC, käyttörajan vastaus, virheiden piilotus, rakenteinen tulos) on yhteisessä
-// mcp-runko.js:ssä (kopio yhteisestä rungosta, ei muokata tässä repossa). Työkalut: vanhat määrittelyt (TOOLS +
-// callTool) ja rakenteisen tuloksen työkalut (TYOKALUT, rungon tyokalu()).
+// mcp-runko.js:ssä (kopio yhteisestä rungosta, ei muokata tässä repossa). Työkalut: rungon tyokalu()-apurilla tehdyt (TYOKALUT); vanhat määrittelyt (TOOLS +
+// callTool) ovat tyhjiä, koska kaikki työkalut ovat rakenteisia.
 
 import { TOOLS, TYOKALUT, callTool } from "./tools.js";
 import { refreshStep } from "./sotkanet.js";
