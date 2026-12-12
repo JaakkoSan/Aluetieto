@@ -6,7 +6,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          for y in 2026 2025 2024; do
-            echo "== $y"; curl -s -m 30 -w "\nHTTP %{http_code}\n" "https://data.stat.fi/api/classifications/v2/correspondenceTables/kunta_1_${y}0101%23maakunta_1_${y}0101/maps?content=data&format=json&lang=fi" | head -c 400
-          done
-          echo "== list"; curl -s -m 30 "https://data.stat.fi/api/classifications/v2/correspondenceTables?content=data&format=json&lang=fi" | head -c 300
+          curl -sS -m 30 -o /dev/null -w "HTTP %{http_code} %{errormsg}\n" "https://data.stat.fi/api/classifications/v2/classifications?content=data&format=json&lang=fi" || echo "exit $?"
+          nslookup data.stat.fi || true
+          curl -sS -m 30 -o /dev/null -w "HTTP %{http_code}\n" "https://stat.fi/" || echo "exit $?"
+          curl -sS -m 30 -o /dev/null -w "HTTP %{http_code}\n" "https://pxdata.stat.fi/PxWeb/api/v1/fi/StatFin/" || echo "exit $?"
+          curl -sS -m 30 -o /dev/null -w "HTTP %{http_code}\n" "https://classifications.stat.fi/" || echo "exit $?"
