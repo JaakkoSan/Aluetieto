@@ -4,6 +4,7 @@
 // (n. 10 pyyntöä / 10 s / IP), joten vastaukset välimuistitetaan.
 
 import { fetchJson, HttpError, NaytettavaVirhe } from "./http.js";
+import { rajattuLuettelo } from "./luettelo.js";
 
 const BASE = "https://pxdata.stat.fi/PxWeb/api/v1/fi/StatFin";
 export const STATFIN_SOURCE = "Lähde: Tilastokeskus, StatFin (CC BY 4.0)";
@@ -61,7 +62,7 @@ export function buildQuery(meta, selections = {}) {
   const sel = new Map();
   for (const [k, raw] of Object.entries(selections ?? {})) {
     const v = meta.variables.find((x) => fold(x.code) === fold(k) || fold(x.text) === fold(k));
-    if (!v) throw new NaytettavaVirhe(`Muuttujaa "${k}" ei ole taulukossa. Muuttujat: ${meta.variables.map((x) => `${x.code} (${x.text})`).join(", ")}.`);
+    if (!v) throw new NaytettavaVirhe(rajattuLuettelo(`Muuttujaa "${k}" ei ole taulukossa. Muuttujat:`, meta.variables.map((x) => `${x.code} (${x.text})`), "Koko luettelo: tilaston_rakenne.", { rivit: false }));
     sel.set(v.code, raw);
   }
   const chosen = [];

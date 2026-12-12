@@ -30,6 +30,23 @@ Claude-liitin (MCP-palvelin), joka yhdistää PRH:n YTJ-yritystiedot, Tilastokes
 | `korot` | Korkolain viitekorko ja viivästyskorot (4 ja 4 a §) annettuna päivänä, EKP:n ohjauskorot, viitekorkojen historia vuodesta 2009 |
 | `tulevat_paivat` | Markkinointikalenteri aikavälille: pyhä- ja juhlapäivät, aatot, liputuspäivät, kaupalliset sesongit, kesäaika, YK:n ja WHO:n sekä suomalaisten järjestöjen teemapäivät, valinnaisesti kunnan koululomat ja kampanjan aloituspäivä; jokaisella rivillä sääntö, lähde ja tarkistuspäivä |
 | `koululomat` | Kunnan peruskoulujen työ- ja loma-ajat lukuvuodelta (nyt Kotka 2026–2027) ja valtakunnalliset säännöt |
+| `toimipaikat_maakunnittain` | `tila`, `vuosi`, `toimialat` |
+| `sote_indikaattorit` | `tila`, `hakusana`, `yhteensa`, `indikaattorit` |
+| `sote_tilasto` | `tila`, `ehdokkaat`, `indikaattori`, `vuodet`, `alueet`, `lataus_kesken`, `aiemmin_ladattua`, `puuttuvat_alueet` |
+| `yrityksen_talous` | `y_tunnus`, `nimi`, `tilinpaatos`, `verotiedot`, `lahteet` |
+| `yhteisoverot` | `tila`, `vuosi`, `alue`, `kunta_rajaus`, `hakusana`, `yhteisoja`, `veroa_maksaneita`, `verot_yhteensa`, `tulo_yhteensa`, `jarjestys`, `sivu`, `sivuja`, `seuraava`, `yhteisot` |
+| `tilaston_rakenne` | `taulukko`, `otsikko`, `muuttujat`, `esimerkkimuuttuja` |
+| `julkinen_palvelu` | `tunniste`, `nimi`, `organisaatiot`, `rahoitus`, `maksullisuus`, `alue`, `palveluseteli`, `tiivistelma`, `kuvaus`, `edellytykset`, `ohje`, `maksut`, `maaraika`, `kasittelyaika`, `voimassaolo`, `lainsaadanto`, `kanavat`, `kanavia_yhteensa`, `paivitetty` |
+| `kaupparekisteri_ilmoitukset` | `haku`, `tila`, `y_tunnus`, `yritys`, `rajaus`, `ilmoituksia_yhteensa`, `ilmoitukset`, `kriteerit`, `yhteensa`, `sivu`, `sivuja`, `seuraava`, `toimialahaku`, `yrityksia_listassa`, `yritykset`, `katkaistu`, `naytetty` |
+| `saavutettavuusalue` | `keskipiste`, `sade_km`, `kohderyhma`, `asukkaat`, `postinumeroalueet`, `postinumeroalueita_yhteensa`, `yritykset`, `geokoodattu`, `lahteet` |
+| `asiakastarkistus` | `tila`, `y_tunnus`, `nimi`, `perustiedot`, `kaupparekisteri`, `talous`, `havainnot` |
+| `osoitteen_sijainti` | `osoite`, `tila`, `osumat` (`selite`, `leveysaste`, `pituusaste`, `postinumero`, `kunta`, `lahde`) |
+| `kela_etuudet` | `tyyppi` (yhteenveto tai sarja), `etuus`, `alue`, `jakso`, `etuudet`, `kuukaudet`, `maksettu_yhteensa`, `viimeisin_kuukausi` |
+| `kela_vammaistuet` | `alue`, `kuukausi`, `tuen_tasot`, `sukupuolet`, `ikaryhmat`, `sairausryhmat` |
+| `hae_tutkintoja` | `hakusana`, `tyyppi`, `voimassaolo`, `yhteensa`, `sivu`, `sivuja`, `seuraava`, `tutkinnot` |
+| `tutkinnon_peruste` | `peruste`, `muodostuminen`, `maarays_pdf`, `linkit`, `huomautukset` |
+| `tutkinnon_osaaminen` | `tila` (luettelo tai osa), `peruste`, `yksikko`, `hakusanalla_rajattu`, `osia_yhteensa`, `tutkinnon_osat`, `tutkinnon_osa`, `haku`, `arviointi_pyydetty`, `sisalto` (`otsikko`, `rivit`), `katkaistu`, `linkit`, `huomautukset` |
+| `avoimet_tyopaikat` | `ammatit`, `alue`, `uusin_kuukausi`, `vuotta_aiempi_kuukausi`, `paivitetty`, `kuukausia`, `vertailu`, `tulokset` (uusin, vuotta_aiemmin, muutos, hakijat, kuukaudet, keskiarvo, maakunnat), `sektori`, `kunta`, `huomautukset` |
 
 ## Tärkeä rajoitus
 
@@ -70,7 +87,7 @@ THL:n ohjeen mukaan Sotkanetin REST-rajapinta on tarkoitettu tietojen noutamisee
 
 ## Rakenteinen tulos
 
-Osa työkaluista antaa tekstin rinnalla rakenteisen tuloksen (`structuredContent`, kuvattu työkalun `outputSchema`ssa), jotta tuloksia voi käsitellä myös koodina. Teksti on sama kuin ennen. Muut työkalut antavat vain tekstin.
+Kaikki työkalut antavat tekstin rinnalla rakenteisen tuloksen (`structuredContent`, kuvattu työkalun `outputSchema`ssa), jotta tuloksia voi käsitellä myös koodina. Teksti on sama kuin ennen.
 
 | Työkalu | Rakenteisen tuloksen kentät |
 |---|---|
@@ -92,7 +109,8 @@ Osa työkaluista antaa tekstin rinnalla rakenteisen tuloksen (`structuredContent
 - Luvut ovat pyöristämättömiä; teksti pyöristää ne kuten ennen. Kuukaudet ja ajankohdat muodossa `vvvv-kk` (vuosikeskiarvo `vvvv`), päivät `vvvv-kk-pp`.
 - Rakenteinen tulos rajataan samaan 50 000 merkin rajaan kuin teksti: mukana ovat vain tekstissä kokonaan näkyvät rivit, ja `katkaistu`, `naytetty` ja `rivit_yhteensa` kertovat rajauksen (`hae_yrityksia`, `tilasto`, `aluetarkistus`, `tulevat_paivat`; `hae_julkisia_palveluja` 200 palvelun rajaan).
 - `aluetarkistus` sivuttaa yrityslistan: enintään 100 yritystä sivulla ja valinnainen `sivu` (oletus 1). `sivu`, `sivuja`, `seuraava` ja `yritykset_yhteensa` kertovat sivutuksen; `naytetty`, `katkaistu` ja `rivit_yhteensa` koskevat haettua sivua. Postinumeroalueiden taulukko ja `yhteensa`-summat ovat aina kaikista yrityksistä.
-- Syöte tarkistetaan näissä työkaluissa skeemaa vasten: väärän tyyppinen arvo on syötevirhe. Poikkeus on `tulevat_paivat`, joka hyväksyy luokat myös pilkuilla eroteltuna merkkijonona ja tarkistaa syötteen itse.
+- Syöte tarkistetaan näissä työkaluissa skeemaa vasten: väärän tyyppinen arvo on syötevirhe. Poikkeukset ovat `tulevat_paivat`, joka hyväksyy luokat myös pilkuilla eroteltuna merkkijonona, ja `avoimet_tyopaikat`, jonka `kuukausia`-rajan virheteksti pysyy ennallaan; ne tarkistavat syötteen itse.
+- Työnvälitystilaston (`avoimet_tyopaikat`) ja Kelan luvut ovat soluina tai pyöristämättöminä lukuina; `avoimet_tyopaikat` antaa solun muodossa `arvo` ja `tila` (`luku`, `salassa`, `ei_tietoa`), jotta salassa pidetty pieni luku ei sekoitu nollaan.
 
 ## Käyttörajoitus ja merkinnät
 
