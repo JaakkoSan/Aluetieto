@@ -1,0 +1,12 @@
+name: debug
+on:
+  pull_request:
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for y in 2026 2025 2024; do
+            echo "== $y"; curl -s -m 30 -w "\nHTTP %{http_code}\n" "https://data.stat.fi/api/classifications/v2/correspondenceTables/kunta_1_${y}0101%23maakunta_1_${y}0101/maps?content=data&format=json&lang=fi" | head -c 400
+          done
+          echo "== list"; curl -s -m 30 "https://data.stat.fi/api/classifications/v2/correspondenceTables?content=data&format=json&lang=fi" | head -c 300
