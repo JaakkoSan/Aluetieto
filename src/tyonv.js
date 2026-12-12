@@ -105,6 +105,7 @@ async function kuntaMaakunta(budget) {
     }
   }
   // Luokitusrajapinta ei vastannut: käytetään varalla kiinteää kuntajakoa (voimassa 1.1.2026).
+  kuntaMemo = { map: KUNTA_MAAKUNTA_2026, exp: Date.now() + 3600_000 };
   return KUNTA_MAAKUNTA_2026;
 }
 
