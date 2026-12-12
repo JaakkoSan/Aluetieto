@@ -6,6 +6,7 @@
 
 import { fetchJson } from "./http.js";
 import { tableMeta, runQuery } from "./statfin.js";
+import { KUNTA_MAAKUNTA_2026 } from "./kuntaMaakunta.js";
 
 const STAT_CLASS = "https://data.stat.fi/api/classifications/v2";
 const DAY = 86400;
@@ -103,7 +104,9 @@ async function kuntaMaakunta(budget) {
       return map;
     }
   }
-  return null;
+  // Luokitusrajapinta ei vastannut: käytetään varalla kiinteää kuntajakoa (voimassa 1.1.2026).
+  kuntaMemo = { map: KUNTA_MAAKUNTA_2026, exp: Date.now() + 3600_000 };
+  return KUNTA_MAAKUNTA_2026;
 }
 
 /**
