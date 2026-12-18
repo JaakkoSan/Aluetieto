@@ -122,10 +122,14 @@ const cases = [
   ["tulevat_paivat", { alkaen: "2025-12-01" }, (t) => t.includes("kattaa vuodet 2026–2100"), 0],
   ["tulevat_paivat", { alkaen: "2026-12-01", paivia: 401 }, (t) => t.includes("1–400"), 0],
   ["tulevat_paivat", { alkaen: "31.2.2027" }, (t) => t.includes("ei ole päivämäärä"), 0],
-  ["tulevat_paivat", { alkaen: "2026-12-01", kunta: "Helsinki" }, (t) => t.includes("Kunnan \"Helsinki\" koululomia ei ole taulukossa"), 0],
+  ["tulevat_paivat", { alkaen: "2026-12-01", kunta: "Ylitornio" }, (t) => t.includes("Kunnan \"Ylitornio\" koululomia ei ole taulukossa"), 0],
   ["koululomat", { kunta: "kotka" }, (t) => t.includes("Kotka, lukuvuosi 2026–2027") && t.includes("Syysloma: ma 19.10.2026–pe 23.10.2026") && t.includes("Joululoma: su 20.12.2026–ke 6.1.2027") && t.includes("Talviloma: ma 1.3.2027–pe 5.3.2027") && t.includes("Koulu päättyy: la 5.6.2027") && t.includes("tarkistettu 13.11.2026") && t.includes("suuntaa antavia"), 0],
+  ["koululomat", { kunta: "tampere" }, (t) => t.includes("Tampere, lukuvuosi 2026–2027") && t.includes("Koulu alkaa: to 6.8.2026") && t.includes("Joululoma: ma 21.12.2026–su 10.1.2027") && t.includes("Talviloma: ma 1.3.2027–pe 5.3.2027") && t.includes("tarkistettu 18.12.2026"), 0],
+  ["tulevat_paivat", { alkaen: "2026-12-20", paivia: 3, kunta: "Tampere" }, (t) => t.includes("Joululoma alkaa (Tampere)") && t.includes("(tarkistettu 18.12.2026)"), 0],
+  ["koululomat", { kunta: "Espoo" }, (t) => t.includes("Joululoma: ke 23.12.2026–ke 6.1.2027") && t.includes("Koulu päättyy: la 5.6.2027"), 0],
+  ["koululomat", { kunta: "Ylitornio" }, (t) => t.includes("koululomia ei ole taulukossa") && t.includes("Tampere"), 0],
   ["koululomat", { kunta: "Kotka", lukuvuosi: "2027–2028" }, (t) => t.includes("lukuvuoden 2027–2028 loma-aikoja ei ole taulukossa") && t.includes("la 3.6.2028") && t.includes("Lähde: perusopetuslaki 628/1998, 23 §, https://www.finlex.fi/fi/lainsaadanto/1998/628; perusopetusasetus 852/1998, 7 §"), 0],
-  ["koululomat", { kunta: "Helsinki" }, (t) => t.includes("ei ole taulukossa") && /Lähde: perusopetuslaki 628\/1998.*852; Opetushallitus, https:\/\/www\.oph\.fi/.test(t), 0],
+  ["koululomat", { kunta: "Ylitornio" }, (t) => t.includes("ei ole taulukossa") && /Lähde: perusopetuslaki 628\/1998.*852; Opetushallitus, https:\/\/www\.oph\.fi/.test(t), 0],
   ["tulevat_paivat", { alkaen: "2027-03-01", paivia: 60, luokat: "aika" }, (t) => t.includes("su 28.3.2027 Kesäaika alkaa") && t.includes("Päiviä: 1"), 0],
   ["tulevat_paivat", { alkaen: "2027-03-01", paivia: 60, luokat: "aika, kesä" }, (t) => t.includes("Tuntematon luokka: kesä"), 0],
   ["tulevat_paivat", { alkaen: "2027-03-01", luokat: 5 }, (t) => t.includes("luokat on lista"), 0],
@@ -438,7 +442,7 @@ for (const [name, args, pred, maxFetch] of cases) {
   const kl = await kutsu("koululomat", { kunta: "kotka", lukuvuosi: "2026-2027" });
   const kls = kl.structuredContent;
   check(!kl.isError && kls.tila === "loytyi" && kls.kunta === "Kotka" && kls.loma_ajat.syysloma.alkaa === "2026-10-19", "rakenteinen: koululomat");
-  const kl0 = await kutsu("koululomat", { kunta: "Helsinki" });
+  const kl0 = await kutsu("koululomat", { kunta: "Ylitornio" });
   check(!kl0.isError && kl0.structuredContent.tila === "kunta_ei_taulukossa" && kl0.structuredContent.loma_ajat === null, "rakenteinen: koululomat kunta ei taulukossa");
 
   // Erä 1 (v1.19.0): toimipaikat_maakunnittain, sote_indikaattorit, sote_tilasto, yhteisoverot, tilaston_rakenne.

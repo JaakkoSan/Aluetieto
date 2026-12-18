@@ -475,7 +475,7 @@ const MAARITTELYT = [
           description: "Rajaa luokkiin: pyha, aatto, liputus_virallinen, liputus_vakiintunut, sesonki, teema (YK, WHO), jarjesto (suomalaiset järjestöt), koululoma, aika (kesäaika). Oletus: kaikki.",
         },
         ala: { type: "string", enum: kal.ALAT, description: "kauneus, hyvinvointi tai terveys rajaa teemapäivät alalle sopiviin (muut luokat näkyvät aina). Oletus kaikki." },
-        kunta: { type: "string", description: "Kunta, jonka koululomat lisätään (nyt taulukossa: Kotka). Oletus: vain valtakunnallinen koulun päättymissääntö." },
+        kunta: { type: "string", description: "Kunta, jonka koululomat lisätään (taulukossa OPH:n luettelon 21 kaupunkia, esim. Kotka, Helsinki, Tampere). Oletus: vain valtakunnallinen koulun päättymissääntö." },
         ennakko_paivia: { type: "integer", minimum: 1, maximum: 120, description: "Näytä kampanjan aloituspäivä näin monta päivää ennen jokaista päivää (esim. 14). Mukaan tulevat myös päivät, joiden kampanja alkaa aikavälillä." },
       },
     },
@@ -483,7 +483,7 @@ const MAARITTELYT = [
   {
     name: "koululomat",
     description:
-      "Kunnan peruskoulujen työ- ja loma-ajat lukuvuodelta: koulun alku, syys-, joulu- ja talviloma sekä päättyminen, lähde ja tarkistuspäivä. Käsin ylläpidetty taulukko Opetushallituksen luettelosta (nyt Kotka 2026–2027) sekä valtakunnalliset säännöt (lukuvuosi 1.8.–31.7., koulutyö päättyy viikon 22 lauantaina). Kerro päivä, lähde ja tarkistuspäivä sekä Lähde-linkki, ja kehota tarkistamaan koululomat kunnalta.",
+      "Kunnan peruskoulujen työ- ja loma-ajat lukuvuodelta: koulun alku, syys-, joulu- ja talviloma sekä päättyminen, lähde ja tarkistuspäivä. Käsin ylläpidetty taulukko Opetushallituksen luettelosta (nyt OPH:n luettelon 21 kaupunkia lukuvuodelle 2026–2027, esim. Kotka, Helsinki, Tampere, Oulu) sekä valtakunnalliset säännöt (lukuvuosi 1.8.–31.7., koulutyö päättyy viikon 22 lauantaina). Kerro päivä, lähde ja tarkistuspäivä sekä Lähde-linkki, ja kehota tarkistamaan koululomat kunnalta.",
     inputSchema: {
       type: "object",
       properties: {
@@ -4202,6 +4202,7 @@ const RAKENNE = {
               asema: { type: "string" },
               tarjouksiin: { type: "boolean", description: "false: ei sovi tarjouksiin (muuten kenttää ei ole)." },
               kampanja_alkaa: { type: "string" },
+              tarkistettu: { type: "string", description: "Rivin oma tarkistuspäivä (koululomat); muuten kentän tarkistettu päivä." },
               aikavalin_jalkeen: { type: "boolean", description: "Päivä on aikavälin jälkeen, mutta sen kampanja alkaa aikavälillä." },
               huom: { type: "string" },
               lahde: LAHDE_SKEEMA,
@@ -5230,6 +5231,7 @@ async function tulevatPaivatData(args) {
       if (t.tarjouksiin === false) p.tarjouksiin = false;
       if (t.kampanja) p.kampanja_alkaa = kal.iso(t.kampanja);
       if (t.huom) p.huom = t.huom;
+      if (t.tarkistettu) p.tarkistettu = t.tarkistettu;
       p.lahde = lahdeOlio(t.lahde);
       if (t.lisalahde) p.lisalahde = lahdeOlio(t.lisalahde);
       return p;
@@ -5252,7 +5254,7 @@ function tulevatPaivatOsat(d, kaikki) {
   const lahdeTeksti = (p) => {
     const osat = [`${p.lahde.nimi}, ${p.lahde.linkki}`];
     if (p.lisalahde) osat.push(`${p.lisalahde.nimi}, ${p.lisalahde.linkki}`);
-    return `Lähde: ${osat.join("; ")} (tarkistettu ${d.tarkistettu})`;
+    return `Lähde: ${osat.join("; ")} (tarkistettu ${p.tarkistettu ?? d.tarkistettu})`;
   };
   const rivit = kaikki.map((p) => {
     const pvm = kal.isoPvm(p.pvm);
