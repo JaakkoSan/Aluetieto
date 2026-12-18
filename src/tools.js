@@ -4202,6 +4202,7 @@ const RAKENNE = {
               asema: { type: "string" },
               tarjouksiin: { type: "boolean", description: "false: ei sovi tarjouksiin (muuten kenttää ei ole)." },
               kampanja_alkaa: { type: "string" },
+              tarkistettu: { type: "string", description: "Rivin oma tarkistuspäivä (koululomat); muuten kentän tarkistettu päivä." },
               aikavalin_jalkeen: { type: "boolean", description: "Päivä on aikavälin jälkeen, mutta sen kampanja alkaa aikavälillä." },
               huom: { type: "string" },
               lahde: LAHDE_SKEEMA,
@@ -5230,6 +5231,7 @@ async function tulevatPaivatData(args) {
       if (t.tarjouksiin === false) p.tarjouksiin = false;
       if (t.kampanja) p.kampanja_alkaa = kal.iso(t.kampanja);
       if (t.huom) p.huom = t.huom;
+      if (t.tarkistettu) p.tarkistettu = t.tarkistettu;
       p.lahde = lahdeOlio(t.lahde);
       if (t.lisalahde) p.lisalahde = lahdeOlio(t.lisalahde);
       return p;
@@ -5252,7 +5254,7 @@ function tulevatPaivatOsat(d, kaikki) {
   const lahdeTeksti = (p) => {
     const osat = [`${p.lahde.nimi}, ${p.lahde.linkki}`];
     if (p.lisalahde) osat.push(`${p.lisalahde.nimi}, ${p.lisalahde.linkki}`);
-    return `Lähde: ${osat.join("; ")} (tarkistettu ${d.tarkistettu})`;
+    return `Lähde: ${osat.join("; ")} (tarkistettu ${p.tarkistettu ?? d.tarkistettu})`;
   };
   const rivit = kaikki.map((p) => {
     const pvm = kal.isoPvm(p.pvm);

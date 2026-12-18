@@ -125,6 +125,7 @@ const cases = [
   ["tulevat_paivat", { alkaen: "2026-12-01", kunta: "Ylitornio" }, (t) => t.includes("Kunnan \"Ylitornio\" koululomia ei ole taulukossa"), 0],
   ["koululomat", { kunta: "kotka" }, (t) => t.includes("Kotka, lukuvuosi 2026–2027") && t.includes("Syysloma: ma 19.10.2026–pe 23.10.2026") && t.includes("Joululoma: su 20.12.2026–ke 6.1.2027") && t.includes("Talviloma: ma 1.3.2027–pe 5.3.2027") && t.includes("Koulu päättyy: la 5.6.2027") && t.includes("tarkistettu 13.11.2026") && t.includes("suuntaa antavia"), 0],
   ["koululomat", { kunta: "tampere" }, (t) => t.includes("Tampere, lukuvuosi 2026–2027") && t.includes("Koulu alkaa: to 6.8.2026") && t.includes("Joululoma: ma 21.12.2026–su 10.1.2027") && t.includes("Talviloma: ma 1.3.2027–pe 5.3.2027") && t.includes("tarkistettu 18.12.2026"), 0],
+  ["tulevat_paivat", { alkaen: "2026-12-20", paivia: 3, kunta: "Tampere" }, (t) => t.includes("Joululoma alkaa (Tampere)") && t.includes("(tarkistettu 18.12.2026)"), 0],
   ["koululomat", { kunta: "Espoo" }, (t) => t.includes("Joululoma: ke 23.12.2026–ke 6.1.2027") && t.includes("Koulu päättyy: la 5.6.2027"), 0],
   ["koululomat", { kunta: "Ylitornio" }, (t) => t.includes("koululomia ei ole taulukossa") && t.includes("Tampere"), 0],
   ["koululomat", { kunta: "Kotka", lukuvuosi: "2027–2028" }, (t) => t.includes("lukuvuoden 2027–2028 loma-aikoja ei ole taulukossa") && t.includes("la 3.6.2028") && t.includes("Lähde: perusopetuslaki 628/1998, 23 §, https://www.finlex.fi/fi/lainsaadanto/1998/628; perusopetusasetus 852/1998, 7 §"), 0],

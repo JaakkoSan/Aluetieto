@@ -532,7 +532,7 @@ export function kunnatTaulukossa() {
 function koululomaTapahtumat(kunta) {
   const out = [];
   for (const r of KOULULOMAT.filter((x) => x.kunta === kunta)) {
-    const base = { luokat: ["koululoma"], lahde: r.lahde, lisalahde: r.lisalahde, ala: ["kaikki"], kunta: true, saanto: `${kunta}, lukuvuosi ${r.lukuvuosi.replace("-", "–")}` };
+    const base = { luokat: ["koululoma"], lahde: r.lahde, lisalahde: r.lisalahde, ala: ["kaikki"], kunta: true, tarkistettu: r.tarkistettu, saanto: `${kunta}, lukuvuosi ${r.lukuvuosi.replace("-", "–")}` };
     out.push({ ...base, nimi: `Koulu alkaa (${kunta})`, date: isoPvm(r.alkaa) });
     for (const [key, label] of [["syysloma", "Syysloma"], ["joululoma", "Joululoma"], ["talviloma", "Talviloma"]]) {
       const [a, b] = r[key];
