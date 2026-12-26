@@ -1,0 +1,49 @@
+name: savutesti
+
+# Oikeat lähteet. Ei pakollinen tarkistus: lähteen katko ei saa punata PR:iä. Kaatuminen avaa issuen.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: savutesti
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  savutesti:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Savutesti oikeita lähteitä vasten
+        run: |
+          set -o pipefail
+          node test/smoke.mjs --live | tee savutesti.log
+      - name: Avaa tai täydennä issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AJO: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "Ajo: $AJO"
+            echo
+            echo '```'
+            grep -E -A4 '^FAIL|Error' savutesti.log | head -60
+            sed -n '/^Lähteiden häiriöt/,$p' savutesti.log
+            echo '```'
+          } > runko.md
+          otsikko="Aluetiedon savutesti kaatui"
+          nro=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$otsikko\"" --json number --jq '.[0].number // empty')
+          if [ -n "$nro" ]; then
+            gh issue comment "$nro" --repo "$GITHUB_REPOSITORY" --body-file runko.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$otsikko" --body-file runko.md
+          fi
