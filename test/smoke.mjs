@@ -240,7 +240,7 @@ for (const [name, args, pred, maxFetch] of cases) {
   // Tunnettu vika: avoindata.suomi.fi (Kelan aineisto) vastaa 403 konesaliosoitteille, myös tuotannon Workerille.
   // Ohitus näkyy lokissa omana rivinään ja päättyy itsestään, kun lähde vastaa. Kelan käsittely testataan
   // valevastauksilla (test/fake-fetch.mjs). Toistossa Kelan vastauksia ei ole nauhalla.
-  if (name.startsWith("kela_") && /Lähde vastasi (403|418)/.test(r.text)) {
+  if (name.startsWith("kela_") && /Kelan tietoja ei saada|Lähde vastasi 418/.test(r.text)) {
     console.log(`TUNNETTU ${name} ${JSON.stringify(args)} (Kelan lähde estää haun, 403)`);
     continue;
   }
@@ -273,6 +273,9 @@ for (const [name, args, pred, maxFetch] of cases) {
     globalThis.fetch = async () => new Response("", { status: 403 });
     const f = await tool("yrityksen_tiedot", { y_tunnus: "0112038-9" });
     check(f.isError && f.text.includes("Tietolähteen haku epäonnistui: Lähde vastasi 403"), "virheteksti: lähteen tila (403) näkyy yhä");
+    const k = await tool("kela_etuudet", { alue: "Kotka" });
+    const kv = await tool("kela_vammaistuet", { alue: "Kotka" });
+    check([k, kv].every((x) => x.isError && x.text.startsWith("Kelan tietoja ei saada") && x.text.includes("tietotarjotin.fi") && x.text.length <= 500), "virheteksti: Kelan esto (403) kerrotaan suoraan");
     const meta = { title: "Koe", variables: [{ code: "Vuosi", text: "Vuosi", values: ["2024"], valueTexts: ["2024"], time: true }] };
     globalThis.fetch = async () => new Response(JSON.stringify(meta), { status: 200 });
     const n = await tool("tilasto", { taulukko: "vaerak/koe1", valinnat: { Tuntematon: "1" } });

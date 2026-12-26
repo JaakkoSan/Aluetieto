@@ -367,7 +367,7 @@ const MAARITTELYT = [
   {
     name: "kela_etuudet",
     description:
-      "Kelan etuuksien saajat ja maksetut etuudet (euroa) kunnassa, hyvinvointialueella tai koko maassa: kaikki etuudet yhdeltä kuukaudelta (vuodesta 2018) tai vuodelta (vuodesta 2008), tai yhden etuuden kuukausisarja. Mukana keskimääräinen etuus saajaa kohden. Esim. lapsilisä, yleinen asumistuki, työttömyysturva, toimeentulotuki, sairauspäivärahat, eläkkeet. Lähde: Kela, Kelasto, avoindata.fi. Kerro alue, kuukausi tai vuosi ja lähde. Saajia ei voi laskea yhteen eri etuuksista, koska sama henkilö voi saada useita etuuksia.",
+      "Kelan etuuksien saajat ja maksetut etuudet (euroa) kunnassa, hyvinvointialueella tai koko maassa: kaikki etuudet yhdeltä kuukaudelta (vuodesta 2018) tai vuodelta (vuodesta 2008), tai yhden etuuden kuukausisarja. Mukana keskimääräinen etuus saajaa kohden. Esim. lapsilisä, yleinen asumistuki, työttömyysturva, toimeentulotuki, sairauspäivärahat, eläkkeet. Lähde: Kela, Kelasto, avoindata.fi. Kerro alue, kuukausi tai vuosi ja lähde. Saajia ei voi laskea yhteen eri etuuksista, koska sama henkilö voi saada useita etuuksia. Huom: lähde on estänyt liittimen haut 26.12.2026 alkaen, joten vastaus voi olla, ettei tietoa saada.",
     inputSchema: {
       type: "object",
       properties: {
@@ -382,7 +382,7 @@ const MAARITTELYT = [
   {
     name: "kela_vammaistuet",
     description:
-      "Kelan vammaistukien saajat ja maksetut euroa kunnassa, hyvinvointialueella tai koko maassa kuukausittain vuodesta 2016: alle 16-vuotiaan ja 16 vuotta täyttäneen vammaistuki sekä eläkettä saavan hoitotuki tuen tason (perus, korotettu, ylin, suojattu), ikäryhmän ja sukupuolen mukaan, valinnaisesti sairauspääryhmittäin. Lähde: Kela, Kelasto, avoindata.fi. Kerro alue, kuukausi ja lähde. Saajia ei voi laskea yhteen eri etuuksista, koska sama henkilö voi saada useita etuuksia.",
+      "Kelan vammaistukien saajat ja maksetut euroa kunnassa, hyvinvointialueella tai koko maassa kuukausittain vuodesta 2016: alle 16-vuotiaan ja 16 vuotta täyttäneen vammaistuki sekä eläkettä saavan hoitotuki tuen tason (perus, korotettu, ylin, suojattu), ikäryhmän ja sukupuolen mukaan, valinnaisesti sairauspääryhmittäin. Lähde: Kela, Kelasto, avoindata.fi. Kerro alue, kuukausi ja lähde. Saajia ei voi laskea yhteen eri etuuksista, koska sama henkilö voi saada useita etuuksia. Huom: lähde on estänyt liittimen haut 26.12.2026 alkaen, joten vastaus voi olla, ettei tietoa saada.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2653,6 +2653,20 @@ const KELA_NOTES = [
   "Kunta on saajan kotikunta. Hyvinvointialue on sen kuntien summa (Tilastokeskuksen luokitusavain).",
 ];
 
+// avoindata.suomi.fi on Kelan avoimen datan ainoa jakelupaikka, ja se vastaa liittimen hauille 403 (todettu 26.12.2026).
+// Estoa ei kierretä (tunnistetta ei vaihdeta). Haku yritetään silti, joten työkalut toimivat taas, kun esto poistuu.
+const KELA_ESTO =
+  "Kelan tietoja ei saada: Kelan avoimen datan jakelupalvelu avoindata.suomi.fi estää tämän liittimen haut (HTTP 403), eikä luvuille ole muuta virallista avointa rajapintaa. Älä arvioi lukuja muista lähteistä. Luvut voi katsoa selaimella Kelan Tietotarjottimelta: https://tietotarjotin.fi/tilastodata/2242438/avoin-data";
+
+const kelaEsto = (haku) => async (args) => {
+  try {
+    return await haku(args);
+  } catch (e) {
+    if (e instanceof HttpError && e.status === 403) throw new NaytettavaVirhe(KELA_ESTO);
+    throw e;
+  }
+};
+
 async function kelaArea(input, budget) {
   const area = await kela.resolveArea(input ?? "", budget);
   if (!area) throw new UserError(`Aluetta "${input}" ei löytynyt Kelan aineistosta. Anna kunnan nimi tai numero, hyvinvointialue tai "koko maa".`);
@@ -4772,7 +4786,7 @@ const RAKENNE = {
     },
   },
   kela_etuudet: {
-    hae: kelaEtuudetData,
+    hae: kelaEsto(kelaEtuudetData),
     teksti: kelaEtuudetTeksti,
     tulosSkeema: {
       type: "object",
@@ -4812,7 +4826,7 @@ const RAKENNE = {
     },
   },
   kela_vammaistuet: {
-    hae: kelaVammaistuetData,
+    hae: kelaEsto(kelaVammaistuetData),
     teksti: kelaVammaistuetTeksti,
     tulosSkeema: {
       type: "object",
