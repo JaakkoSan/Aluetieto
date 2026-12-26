@@ -31,7 +31,7 @@ Muut Tilastokeskuksen tilastot (StatFin): hae_tilastoja -> tilaston_rakenne -> t
 Julkiset palvelut (Suomi.fi): hae_julkisia_palveluja -> julkinen_palvelu.
 Saavutettavuusalue: osoitteen_sijainti (valinnainen) -> saavutettavuusalue.
 Yrityksen tausta ennen sopimusta: asiakastarkistus; kaupparekisterin ilmoitukset kaupparekisteri_ilmoitukset (Y-tunnus tai asia, paikka ja aikaväli).
-Kelan etuudet: kela_etuudet ja kela_vammaistuet.
+Kelan etuudet: kela_etuudet ja kela_vammaistuet. Jos ne vastaavat, ettei Kelan tietoja saada, kerro se äläkä arvioi lukuja.
 Ammatilliset tutkinnot: hae_tutkintoja -> tutkinnon_peruste -> tutkinnon_osaaminen.
 Avoimet työpaikat: avoimet_tyopaikat.
 Markkinointikalenteri: tulevat_paivat ja koululomat.`;
