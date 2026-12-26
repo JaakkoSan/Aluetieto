@@ -37,6 +37,11 @@ if (TILA !== "live") {
   };
 }
 
+// Isännät, joiden vastaukset saavat puuttua nauhasta, koska lähde on rikki: avoindata.suomi.fi (403) ja
+// data.stat.fi (vanhentunut varmenne, liittimessä on vara). Muu puuttuva vastaus kaataa toiston, vaikka
+// liitin selviäisi siitä varalla.
+const SAA_PUUTTUA = new Set(["avoindata.suomi.fi", "data.stat.fi"]);
+
 // Lähteiden pyyntörajat (StatFin noin 10 pyyntöä / 10 s, PRH vastaa 429): oikeat haut porrastetaan isäntäkohtaisesti.
 const VALI_MS = { "pxdata.stat.fi": 1100, "avoindata.prh.fi": 1100 };
 const vuoro = new Map();
@@ -73,6 +78,7 @@ globalThis.fetch = async (input, opts = {}) => {
   if (v) return new Response(v.body, { status: v.status, headers: v.type ? { "Content-Type": v.type } : {} });
   if (TILA === "toisto") {
     merkitse(url, "puuttuu nauhasta");
+    if (!SAA_PUUTTUA.has(new URL(url).host)) process.exitCode = 1;
     return new Response("puuttuu nauhasta", { status: 418 });
   }
   const res = await verkko(url, opts);

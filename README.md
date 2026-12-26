@@ -135,5 +135,5 @@ Koodi: MIT, ks. [LICENSE](LICENSE). Data: PRH (YTJ avoin data; kaupparekisterin 
 ## Testit ja lähteiden häiriöt
 
 - `testit.yml` (PR ja main) toistaa lähteiden vastaukset tiedostosta `test/nauha.json.gz`. Punainen tarkoittaa koodivikaa tai sitä, että haku muuttui eikä nauhaa päivitetty (tulosteessa "puuttuu nauhasta").
-- `savutesti.yml` ajaa saman testin joka päivä oikeita lähteitä vasten. Jos se kaatuu, repoon avataan issue "Aluetiedon savutesti kaatui" (tai siihen lisätään kommentti). Tulosteen lopussa näkyvät lähteiden häiriöt (403, 429, 5xx, verkkovirheet).
+- `savutesti.yml` ajaa saman testin joka päivä oikeita lähteitä vasten. Jos se kaatuu, repoon avataan issue "Aluetiedon savutesti kaatui" (tai siihen lisätään kommentti). Tulosteen lopussa näkyvät lähteiden häiriöt (403, 429, 5xx, verkkovirheet). Häiriö, josta liitin selviää varalla, ei yksin kaada ajoa.
 - Tunnettu vika: avoindata.suomi.fi (Kelan aineisto) vastaa 403, joten `kela_etuudet` ja `kela_vammaistuet` eivät toimi. Live-kohdat näkyvät rivillä TUNNETTU.
