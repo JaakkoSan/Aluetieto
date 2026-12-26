@@ -122,10 +122,18 @@ Kaikki työkalut antavat tekstin rinnalla rakenteisen tuloksen (`structuredConte
 
 ```
 npm install
-npm test          # savutesti oikeita lähteitä vasten (Node 20+)
+npm test          # pakollinen testi nauhoitetuilla lähdevastauksilla, ei verkkoa (Node 20+)
+npm run test:live # savutesti oikeita lähteitä vasten (noin 5 min)
+node test/smoke.mjs --nauhoita   # lisää nauhaan uudet tai muuttuneet haut (--uusi nauhoittaa kaiken alusta)
 npm run dev       # paikallinen Worker osoitteessa http://localhost:8787/mcp
 ```
 
 ## Lisenssi
 
 Koodi: MIT, ks. [LICENSE](LICENSE). Data: PRH (YTJ avoin data; kaupparekisterin ilmoitukset CC BY 4.0), Tilastokeskus (CC BY 4.0), THL Sotkanet.fi (THL:n ja Tilastokeskuksen indikaattorit, CC BY 4.0) ja EKP:n tilastot. Tämä ei ole PRH:n, Tilastokeskuksen, THL:n eikä EKP:n palvelu.
+
+## Testit ja lähteiden häiriöt
+
+- `testit.yml` (PR ja main) toistaa lähteiden vastaukset tiedostosta `test/nauha.json.gz`. Punainen tarkoittaa koodivikaa tai sitä, että haku muuttui eikä nauhaa päivitetty (tulosteessa "puuttuu nauhasta").
+- `savutesti.yml` ajaa saman testin joka päivä oikeita lähteitä vasten. Jos se kaatuu, repoon avataan issue "Aluetiedon savutesti kaatui" (tai siihen lisätään kommentti). Tulosteen lopussa näkyvät lähteiden häiriöt (403, 429, 5xx, verkkovirheet).
+- Tunnettu vika: avoindata.suomi.fi (Kelan aineisto) vastaa 403, joten `kela_etuudet` ja `kela_vammaistuet` eivät toimi. Live-kohdat näkyvät rivillä TUNNETTU.

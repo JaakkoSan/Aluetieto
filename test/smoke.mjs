@@ -1,4 +1,6 @@
-// Savutesti oikeita lähteitä (YTJ, Tilastokeskus, ePerusteet ym.) vasten. Ajo: node test/smoke.mjs [-v]
+// Savutesti. Oletuksena nauhoitetuilla lähdevastauksilla (ei verkkoa); --live ajaa oikeita lähteitä
+// (YTJ, Tilastokeskus, ePerusteet ym.) vasten. Ajo ja liput: test/nauha.mjs. -v tulostaa vastaukset.
+import { TILA } from "./nauha.mjs";
 import worker, { ASETUKSET } from "../src/index.js";
 import { luoPalvelin } from "../src/mcp-runko.js";
 import pkg from "../package.json" with { type: "json" };
@@ -18,6 +20,7 @@ globalThis.fetch = (...a) => {
   return realFetch(...a);
 };
 let id = 0;
+let viimeisinVirhe = "";
 async function rpc(method, params) {
   const req = new Request("https://example.test/mcp", {
     method: "POST",
@@ -31,6 +34,8 @@ async function tool(name, args) {
   return { isError: !!r.result.isError, text: r.result.content.map((c) => c.text).join("\n") };
 }
 function check(cond, label) {
+  if (!cond && viimeisinVirhe) console.log(viimeisinVirhe);
+  viimeisinVirhe = "";
   console.log(`${cond ? "OK  " : "FAIL"} ${label}`);
   if (!cond) process.exitCode = 1;
 }
@@ -232,10 +237,11 @@ for (const [name, args, pred, maxFetch] of cases) {
   const t0 = Date.now();
   fetchCount = 0;
   const r = await tool(name, args);
-  // Kela estää GitHub Actionsin konesali-IP:t (403): se on lähteen esto, ei koodivika. Vain CI-ajossa ja vain Kelan työkaluilla;
-  // ohitus näkyy lokissa omana rivinään, ja paikallinen ajo testaa Kelan normaalisti.
-  if (process.env.CI && name.startsWith("kela_") && r.text.includes("Lähde vastasi 403")) {
-    console.log(`SKIP ${name} ${JSON.stringify(args)} (Kela estää CI-ajon IP-osoitteet, 403)`);
+  // Tunnettu vika: avoindata.suomi.fi (Kelan aineisto) vastaa 403 konesaliosoitteille, myös tuotannon Workerille.
+  // Ohitus näkyy lokissa omana rivinään ja päättyy itsestään, kun lähde vastaa. Kelan käsittely testataan
+  // valevastauksilla (test/fake-fetch.mjs). Toistossa Kelan vastauksia ei ole nauhalla.
+  if (name.startsWith("kela_") && /Lähde vastasi (403|418)/.test(r.text)) {
+    console.log(`TUNNETTU ${name} ${JSON.stringify(args)} (Kelan lähde estää haun, 403)`);
     continue;
   }
   const ok = pred(r.text) && (maxFetch === undefined || fetchCount <= maxFetch);
@@ -300,7 +306,9 @@ for (const [name, args, pred, maxFetch] of cases) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }),
     });
-    return (await (await testi.fetch(req, env)).json()).result;
+    const result = (await (await testi.fetch(req, env)).json()).result;
+    if (result?.isError) viimeisinVirhe = `  viimeisin virhevastaus (${name}): ${result.content[0].text.slice(0, 300)}`;
+    return result;
   };
   const lista = (await rpc("tools/list", {})).result.tools;
   const rakenteiset = lista.filter((t) => t.outputSchema).map((t) => t.name).sort();
