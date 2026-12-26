@@ -2662,7 +2662,7 @@ const kelaEsto = (haku) => async (args) => {
   try {
     return await haku(args);
   } catch (e) {
-    if (e instanceof HttpError && e.status === 403) throw new UserError(KELA_ESTO);
+    if (e instanceof HttpError && e.status === 403) throw new NaytettavaVirhe(KELA_ESTO);
     throw e;
   }
 };
